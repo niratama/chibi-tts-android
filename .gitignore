@@ -1,0 +1,6 @@
+target/
+.build/
+models/
+*.apk
+*.idsig
+debug.keystore

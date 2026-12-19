@@ -1,0 +1,262 @@
+mod frontend;
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
+
+use chibi_tts::model::{Model as TtsModel, Options};
+use chibi_yomi::layer1::layer1;
+use chibi_yomi::model::Model as YomiModel;
+use chibi_yomi::words::Words;
+use jni::objects::{JClass, JObject, JObjectArray, JString, JValue};
+use jni::sys::{jfloat, jint};
+use jni::JNIEnv;
+use unicode_normalization::UnicodeNormalization;
+
+struct Engine {
+    yomi: YomiModel<'static>,
+    words: Words,
+    tts: TtsModel<'static>,
+    cancel: AtomicBool,
+}
+
+static ENGINE: OnceLock<Engine> = OnceLock::new();
+
+fn load_engine(yomi_path: &str, words_path: &str, tts_path: &str) -> Result<&'static Engine, String> {
+    if let Some(e) = ENGINE.get() {
+        return Ok(e);
+    }
+    let yomi_raw = std::fs::read(yomi_path).map_err(|e| format!("read yomi: {e}"))?;
+    let yomi_bytes = chibi_core::memory::leak_aligned(&yomi_raw);
+    let yomi_file = chibi_core::gguf::read(yomi_bytes)?;
+    let yomi = YomiModel::new(&yomi_file)?;
+
+    let mut words = Words::default();
+    let tsv = std::fs::read_to_string(words_path).map_err(|e| format!("read words: {e}"))?;
+    words.load(&tsv)?;
+
+    let tts_raw = std::fs::read(tts_path).map_err(|e| format!("read tts: {e}"))?;
+    let tts_bytes = chibi_core::memory::leak_aligned(&tts_raw);
+    let tts_file = chibi_core::gguf::read(tts_bytes)?;
+    let tts = TtsModel::new(&tts_file)?;
+
+    let _ = ENGINE.set(Engine {
+        yomi,
+        words,
+        tts,
+        cancel: AtomicBool::new(false),
+    });
+    Ok(ENGINE.get().expect("engine initialized"))
+}
+
+fn synth_piece(
+    engine: &Engine,
+    piece: &str,
+    options: &Options,
+    depth: usize,
+) -> Result<Vec<f32>, String> {
+    if engine.cancel.load(Ordering::Relaxed) {
+        return Ok(Vec::new());
+    }
+    let text = engine.words.substitute(&frontend::finished(piece));
+    let yomi_out = match engine.yomi.read(&text) {
+        Ok(o) => o,
+        Err(_) if depth < 4 => {
+            let sub = frontend::shorter(piece);
+            if sub.is_empty() {
+                return Ok(Vec::new());
+            }
+            let mut out = Vec::new();
+            for s in sub {
+                if engine.cancel.load(Ordering::Relaxed) {
+                    return Ok(Vec::new());
+                }
+                out.extend_from_slice(&synth_piece(engine, &s, options, depth + 1)?);
+            }
+            return Ok(out);
+        }
+        Err(e) => return Err(e),
+    };
+
+    if engine.cancel.load(Ordering::Relaxed) {
+        return Ok(Vec::new());
+    }
+
+    let l1 = layer1(&text, &yomi_out.tokens, &yomi_out.long)?;
+    let Some((ids, stress)) = frontend::from_layer1(
+        &l1.symbols,
+        &l1.pitch,
+        &engine.tts.config.symbols,
+        engine.tts.config.pitch_values,
+    ) else {
+        return Ok(Vec::new());
+    };
+
+    if ids.len() > engine.tts.config.max_tokens && depth < 4 {
+        let sub = frontend::shorter(piece);
+        if !sub.is_empty() {
+            let mut out = Vec::new();
+            for s in sub {
+                if engine.cancel.load(Ordering::Relaxed) {
+                    return Ok(Vec::new());
+                }
+                out.extend_from_slice(&synth_piece(engine, &s, options, depth + 1)?);
+            }
+            return Ok(out);
+        }
+    }
+
+    if engine.cancel.load(Ordering::Relaxed) {
+        return Ok(Vec::new());
+    }
+
+    let out = engine.tts.synthesize(&ids, &stress, options, None, None)?;
+    Ok(out.audio)
+}
+
+fn emit_pcm16(env: &mut JNIEnv, callback: &JObject, samples: &[f32]) -> Result<(), String> {
+    if samples.is_empty() {
+        return Ok(());
+    }
+    let mut pcm = Vec::with_capacity(samples.len() * 2);
+    for &s in samples {
+        let v = (s.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+        pcm.extend_from_slice(&v.to_le_bytes());
+    }
+    let arr = env
+        .byte_array_from_slice(&pcm)
+        .map_err(|e| format!("byte_array_from_slice: {e}"))?;
+    let obj = JObject::from(arr);
+    env.call_method(callback, "onAudioChunk", "([B)V", &[JValue::Object(&obj)])
+        .map_err(|e| format!("onAudioChunk: {e}"))?;
+    let _ = env.delete_local_ref(obj);
+    Ok(())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_jp_poi_chibitts_NativeTts_nativeInit(
+    mut env: JNIEnv,
+    _class: JClass,
+    yomi_path: JString,
+    words_path: JString,
+    tts_path: JString,
+) -> jint {
+    let Ok(yp) = env.get_string(&yomi_path) else {
+        return -1;
+    };
+    let Ok(wp) = env.get_string(&words_path) else {
+        return -2;
+    };
+    let Ok(tp) = env.get_string(&tts_path) else {
+        return -3;
+    };
+    match load_engine(yp.to_str().unwrap_or(""), wp.to_str().unwrap_or(""), tp.to_str().unwrap_or("")) {
+        Ok(_) => 0,
+        Err(_) => -4,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_jp_poi_chibitts_NativeTts_nativeSampleRate(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jint {
+    ENGINE
+        .get()
+        .map(|e| e.tts.config.sample_rate as jint)
+        .unwrap_or(24000)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_jp_poi_chibitts_NativeTts_nativeVoices<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) -> JObjectArray<'local> {
+    let voices: Vec<String> = ENGINE
+        .get()
+        .map(|e| e.tts.config.voices.clone())
+        .unwrap_or_default();
+    let str_class = env.find_class("java/lang/String").expect("String class");
+    let arr = env
+        .new_object_array(voices.len() as i32, str_class, JObject::null())
+        .expect("new_object_array");
+    for (i, v) in voices.iter().enumerate() {
+        if let Ok(s) = env.new_string(v) {
+            let _ = env.set_object_array_element(&arr, i as i32, s);
+        }
+    }
+    arr
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_jp_poi_chibitts_NativeTts_nativeCancel(
+    _env: JNIEnv,
+    _class: JClass,
+) {
+    if let Some(e) = ENGINE.get() {
+        e.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_jp_poi_chibitts_NativeTts_nativeSynthesize(
+    mut env: JNIEnv,
+    _class: JClass,
+    text: JString,
+    voice_idx: jint,
+    speed: jfloat,
+    pitch_shift: jfloat,
+    pitch_range: jfloat,
+    callback: JObject,
+) -> jint {
+    let Some(engine) = ENGINE.get() else {
+        return -1;
+    };
+    engine.cancel.store(false, Ordering::Relaxed);
+
+    let Ok(jtext) = env.get_string(&text) else {
+        return -2;
+    };
+    let raw = jtext.to_str().unwrap_or("");
+    let normalized: String = raw.nfkc().collect();
+    let parts = frontend::sentences(&normalized);
+    if parts.is_empty() {
+        return 0;
+    }
+
+    let voice = (voice_idx.max(0) as usize).min(engine.tts.config.voices.len().saturating_sub(1));
+    let options = Options {
+        voice,
+        speed: speed.clamp(0.25, 4.0),
+        pitch_shift: pitch_shift.clamp(-1.0, 1.0),
+        pitch_range: pitch_range.clamp(0.0, 3.0),
+        seed: 42,
+    };
+
+    let pause_samples = (engine.tts.config.sample_rate as usize) / 6; // ~167 ms between sentences
+    let pause = vec![0.0f32; pause_samples];
+
+    for (idx, part) in parts.iter().enumerate() {
+        if engine.cancel.load(Ordering::Relaxed) {
+            return 1;
+        }
+        let audio = match synth_piece(engine, part, &options, 0) {
+            Ok(a) => a,
+            Err(_) => continue,
+        };
+        if engine.cancel.load(Ordering::Relaxed) {
+            return 1;
+        }
+        if emit_pcm16(&mut env, &callback, &audio).is_err() {
+            return -3;
+        }
+        if idx + 1 < parts.len() {
+            if engine.cancel.load(Ordering::Relaxed) {
+                return 1;
+            }
+            if emit_pcm16(&mut env, &callback, &pause).is_err() {
+                return -3;
+            }
+        }
+    }
+    0
+}

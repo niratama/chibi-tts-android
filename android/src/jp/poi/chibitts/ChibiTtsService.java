@@ -1,0 +1,267 @@
+package jp.poi.chibitts;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.content.res.AssetManager;
+import android.media.AudioFormat;
+import android.speech.tts.SynthesisCallback;
+import android.speech.tts.SynthesisRequest;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.TextToSpeechService;
+import android.speech.tts.Voice;
+import android.util.Log;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Locale;
+
+public class ChibiTtsService extends TextToSpeechService {
+    private static final String TAG = "ChibiTtsService";
+    public static final String PREFS_NAME = "chibi_tts_prefs";
+    public static final String KEY_DEFAULT_VOICE = "default_voice";
+    public static final String VOICE_PREFIX = "ja-jp-chibi-";
+
+    private static final String[] MODEL_FILES = {
+        "chibi-yomi-int4.gguf",
+        "words.tsv",
+        "chibi-tts-int4.gguf"
+    };
+
+    private volatile boolean initialized = false;
+    private volatile String currentVoice = VOICE_PREFIX + "mio";
+    private String[] nativeVoices = new String[] { "yamato", "mio" };
+    private int sampleRate = 24000;
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        ensureInitialized();
+    }
+
+    private synchronized boolean ensureInitialized() {
+        if (initialized) {
+            return true;
+        }
+        try {
+            File modelsDir = new File(getFilesDir(), "models");
+            if (!modelsDir.exists() && !modelsDir.mkdirs()) {
+                Log.e(TAG, "Failed to create models dir");
+                return false;
+            }
+            for (String name : MODEL_FILES) {
+                extractAssetIfNeeded(getAssets(), "models/" + name, new File(modelsDir, name));
+            }
+            int rc = NativeTts.nativeInit(
+                new File(modelsDir, "chibi-yomi-int4.gguf").getAbsolutePath(),
+                new File(modelsDir, "words.tsv").getAbsolutePath(),
+                new File(modelsDir, "chibi-tts-int4.gguf").getAbsolutePath()
+            );
+            if (rc != 0) {
+                Log.e(TAG, "nativeInit failed: rc=" + rc);
+                return false;
+            }
+            String[] voices = NativeTts.nativeVoices();
+            if (voices != null && voices.length > 0) {
+                nativeVoices = voices;
+            }
+            sampleRate = NativeTts.nativeSampleRate();
+            SharedPreferences prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            currentVoice = prefs.getString(KEY_DEFAULT_VOICE, VOICE_PREFIX + "mio");
+            initialized = true;
+            Log.i(TAG, "Initialized chibi-tts: sr=" + sampleRate + " voices=" + nativeVoices.length);
+            return true;
+        } catch (Throwable t) {
+            Log.e(TAG, "Init error", t);
+            return false;
+        }
+    }
+
+    private static void extractAssetIfNeeded(AssetManager assets, String assetPath, File dst) throws IOException {
+        long assetLen = -1;
+        try (InputStream in = assets.open(assetPath)) {
+            byte[] buf = new byte[65536];
+            long total = 0;
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                total += n;
+            }
+            assetLen = total;
+        }
+        if (dst.isFile() && dst.length() == assetLen) {
+            return;
+        }
+        File tmp = new File(dst.getParentFile(), dst.getName() + ".tmp");
+        try (InputStream in = assets.open(assetPath);
+             FileOutputStream out = new FileOutputStream(tmp)) {
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                out.write(buf, 0, n);
+            }
+        }
+        if (!tmp.renameTo(dst)) {
+            throw new IOException("Failed to rename " + tmp + " to " + dst);
+        }
+    }
+
+    private static boolean isJapanese(String lang) {
+        if (lang == null) return false;
+        String l = lang.toLowerCase(Locale.ROOT);
+        return l.equals("jpn") || l.equals("ja");
+    }
+
+    @Override
+    protected int onIsLanguageAvailable(String lang, String country, String variant) {
+        if (!isJapanese(lang)) {
+            return TextToSpeech.LANG_NOT_SUPPORTED;
+        }
+        if (country == null || country.isEmpty()) {
+            return TextToSpeech.LANG_AVAILABLE;
+        }
+        String c = country.toUpperCase(Locale.ROOT);
+        if (c.equals("JPN") || c.equals("JP")) {
+            return TextToSpeech.LANG_COUNTRY_AVAILABLE;
+        }
+        return TextToSpeech.LANG_AVAILABLE;
+    }
+
+    @Override
+    protected String[] onGetLanguage() {
+        return new String[] { "jpn", "JPN", "" };
+    }
+
+    @Override
+    protected int onLoadLanguage(String lang, String country, String variant) {
+        int avail = onIsLanguageAvailable(lang, country, variant);
+        if (avail >= TextToSpeech.LANG_AVAILABLE) {
+            ensureInitialized();
+        }
+        return avail;
+    }
+
+    @Override
+    public List<Voice> onGetVoices() {
+        ensureInitialized();
+        List<Voice> list = new ArrayList<>();
+        for (String name : nativeVoices) {
+            list.add(new Voice(
+                VOICE_PREFIX + name,
+                Locale.JAPAN,
+                Voice.QUALITY_HIGH,
+                Voice.LATENCY_NORMAL,
+                false,
+                Collections.emptySet()
+            ));
+        }
+        return list;
+    }
+
+    @Override
+    public String onGetDefaultVoiceNameFor(String lang, String country, String variant) {
+        if (!isJapanese(lang)) {
+            return null;
+        }
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        return prefs.getString(KEY_DEFAULT_VOICE, VOICE_PREFIX + "mio");
+    }
+
+    @Override
+    public int onIsValidVoiceName(String voiceName) {
+        if (voiceName == null) return TextToSpeech.ERROR;
+        ensureInitialized();
+        for (String name : nativeVoices) {
+            if ((VOICE_PREFIX + name).equals(voiceName) || name.equals(voiceName)) {
+                return TextToSpeech.SUCCESS;
+            }
+        }
+        return TextToSpeech.ERROR;
+    }
+
+    @Override
+    public int onLoadVoice(String voiceName) {
+        if (onIsValidVoiceName(voiceName) == TextToSpeech.SUCCESS) {
+            currentVoice = voiceName;
+            return TextToSpeech.SUCCESS;
+        }
+        return TextToSpeech.ERROR;
+    }
+
+    private int resolveVoiceIndex(String requestedVoice) {
+        String target = (requestedVoice != null && !requestedVoice.isEmpty())
+            ? requestedVoice
+            : currentVoice;
+        if (target != null) {
+            for (int i = 0; i < nativeVoices.length; i++) {
+                if ((VOICE_PREFIX + nativeVoices[i]).equals(target) || nativeVoices[i].equals(target)) {
+                    return i;
+                }
+            }
+        }
+        for (int i = 0; i < nativeVoices.length; i++) {
+            if ("mio".equals(nativeVoices[i])) {
+                return i;
+            }
+        }
+        return 0;
+    }
+
+    @Override
+    protected void onStop() {
+        NativeTts.nativeCancel();
+    }
+
+    @Override
+    protected void onSynthesizeText(SynthesisRequest request, SynthesisCallback callback) {
+        if (!ensureInitialized()) {
+            callback.error();
+            return;
+        }
+        CharSequence cs = request.getCharSequenceText();
+        String text = cs != null ? cs.toString() : "";
+        if (text.trim().isEmpty()) {
+            callback.start(sampleRate, AudioFormat.ENCODING_PCM_16BIT, 1);
+            callback.done();
+            return;
+        }
+
+        int voiceIdx = resolveVoiceIndex(request.getVoiceName());
+        float speed = Math.max(0.25f, Math.min(4.0f, request.getSpeechRate() / 100.0f));
+        float pitchRatio = Math.max(0.5f, Math.min(2.0f, request.getPitch() / 100.0f));
+        float pitchShift = (float) Math.log(pitchRatio);
+
+        if (callback.start(sampleRate, AudioFormat.ENCODING_PCM_16BIT, 1) != TextToSpeech.SUCCESS) {
+            return;
+        }
+        final int maxBuf = Math.max(4096, callback.getMaxBufferSize());
+
+        int rc = NativeTts.nativeSynthesize(
+            text,
+            voiceIdx,
+            speed,
+            pitchShift,
+            1.0f,
+            pcm -> {
+                int offset = 0;
+                while (offset < pcm.length) {
+                    int len = Math.min(maxBuf, pcm.length - offset);
+                    if (callback.audioAvailable(pcm, offset, len) != TextToSpeech.SUCCESS) {
+                        NativeTts.nativeCancel();
+                        return;
+                    }
+                    offset += len;
+                }
+            }
+        );
+
+        if (rc < 0) {
+            callback.error();
+        } else {
+            callback.done();
+        }
+    }
+}
