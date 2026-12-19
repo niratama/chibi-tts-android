@@ -35,6 +35,22 @@ Unihertz 端末の **アプリブロッカー** が有効なままだと、バ�
 
 これで `atom-muse-gadget` などのアプリから、既存のシステム TTS 経路（声・高さ・速度設定を含む）のまま利用できます。
 
+> **注意**: `adb install -r` で `chibi-tts` を上書き更新した直後は、すでに起動しているクライアントアプリ側が古い `TextToSpeech` の Binder 接続を掴んだまま無音になることがあります。更新後はクライアント側で TTS を再初期化（`atom-muse-gadget` の場合は「設定 ＞ 接続 ＞ サービス停止 → サービス開始」）してください。
+
+## 調整できる項目・カスタマイズポイント
+
+### 呼び出し側アプリ／Android 設定からそのまま変えられるもの
+* **話者**: `ja-jp-chibi-mio` / `ja-jp-chibi-yamato`（既定話者は `chibi-tts` アプリ内のテストボタンでも切替可）
+* **話速**: Android `TextToSpeech` の `SpeechRate`（`100`＝`1.0×` → `Options.speed`、`0.25〜4.0`）
+* **声の高さ**: Android `TextToSpeech` の `Pitch`（`100`＝`1.0×` → `Options.pitch_shift = ln(pitch / 100)`）
+
+### コード・モデル側で調整できるもの
+* **量子化（`int8` / `int4`）**: 既定は `int8`（APK 約 17 MB）。容量を優先したい場合は `fetch-models.sh` / `build.sh` / `ChibiTtsService.java` を `int4` に戻すことで APK 約 11 MB に縮小可能
+* **抑揚の幅（`pitch_range`）**: `ChibiTtsService.java` の `nativeSynthesize` 呼び出し（現在は `1.0f` 固定、`0.0〜3.0` で調整可能）
+* **文間の無音（間）の長さ**: `native/src/lib.rs` の `pause_samples`（現在は `sample_rate / 6` ≒ 167 ms）
+* **固有名詞・英単語の読み**: `models/words.tsv` への追記、または `chibi_yomi::words::Words::add(word, reading)` による登録
+* **音量ゲイン**: 小型スピーカー向けに音圧を上げたい場合、`native/src/lib.rs` の `emit_pcm16` でゲイン／ソフトリミッタを追加可能
+
 ## ベンチマーク（初代 Unihertz Atom 実測）
 
 * **実機**: 初代 Unihertz Atom（Android 9 / API 28, MediaTek Helio P23 / ARM Cortex-A53 ×8, RAM 4 GB）
