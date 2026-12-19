@@ -58,7 +58,7 @@ public class SettingsActivity extends Activity {
         tts = new TextToSpeech(this, status -> runOnUiThread(() -> {
             if (status == TextToSpeech.SUCCESS) {
                 tts.setLanguage(Locale.JAPAN);
-                statusView.setText("chibi-tts: 準備完了 (24 kHz / int4)");
+                statusView.setText("chibi-tts: 準備完了 (24 kHz / int8)");
             } else {
                 statusView.setText("chibi-tts: 初期化失敗 (" + status + ")");
             }

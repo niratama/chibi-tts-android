@@ -4,8 +4,8 @@ Android の標準 `TextToSpeechService` として動作する、完全オフラ�
 [simulacra-inc/chibi-runtime](https://github.com/simulacra-inc/chibi-runtime)（`chibi-tts` + `chibi-yomi`）を ARM64 NEON 最適化つきで Android ネイティブ（`libchibitts.so`）化し、Android の「テキスト読み上げの出力」から他のアプリ（`atom-muse-gadget` 等）でもコード変更なしでそのまま使えるようにしています。
 
 ## 特徴
-* **完全オフライン・APK 約 11 MB**: `chibi-tts`（int4, 3.1 MB）＋ `chibi-yomi`（int4, 6.8 MB）＋ `words.tsv`（194 KB）＋ `libchibitts.so`（732 KB）を同梱
-* **高速（初代 Unihertz Atom / Cortex-A53 実測）**: ARM64 NEON（`vfmaq_f32` + 4×4 転置）適用・1 スレッドで **RTF 0.41〜0.56（全体平均 0.49 / 2.0× リアルタイム）**、モデルロード約 0.12 秒
+* **完全オフライン・APK 約 17 MB**: `chibi-tts`（int8, 5.1 MB）＋ `chibi-yomi`（int8, 11.2 MB）＋ `words.tsv`（194 KB）＋ `libchibitts.so`（732 KB）を同梱
+* **高速（初代 Unihertz Atom / Cortex-A53 実測）**: ARM64 NEON（`vfmaq_f32` + 4×4 転置）適用・1 スレッドで **RTF 0.39〜0.56（全体平均 0.486 / 2.1× リアルタイム）**、モデルロード約 0.16 秒
 * **文分割ストリーミング再生**: 句点 `。` 等ごとに合成して `SynthesisCallback.audioAvailable()` へ順次流すため、長文でも発声開始が早い
 * **2 話者・24 kHz**: `ja-jp-chibi-mio` / `ja-jp-chibi-yamato`、Android 標準の速度・ピッチ調整・途中停止（`onStop`）に対応
 * **ライセンス**: コード・モデル重み・辞書すべて **Apache License 2.0**（詳細は `LICENSE` / `NOTICE`）

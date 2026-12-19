@@ -12,7 +12,7 @@ OUT="$ROOT_DIR/chibi-tts-android.apk"
 KEYSTORE="$ROOT_DIR/debug.keystore"
 LINKER="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android28-clang"
 
-for f in chibi-tts-int4.gguf chibi-yomi-int4.gguf words.tsv; do
+for f in chibi-tts-int8.gguf chibi-yomi-int8.gguf words.tsv; do
   if [ ! -s "$ROOT_DIR/models/$f" ]; then
     echo "missing models/$f — run ./fetch-models.sh" >&2
     exit 1
@@ -27,8 +27,8 @@ echo "[1/5] Building libchibitts.so (aarch64-linux-android, cortex-a53)..."
 
 rm -rf "$BUILD"
 mkdir -p "$BUILD/classes" "$BUILD/dex" "$BUILD/gen" "$BUILD/assets/models" "$BUILD/lib/arm64-v8a"
-cp "$ROOT_DIR/models/chibi-tts-int4.gguf" "$BUILD/assets/models/"
-cp "$ROOT_DIR/models/chibi-yomi-int4.gguf" "$BUILD/assets/models/"
+cp "$ROOT_DIR/models/chibi-tts-int8.gguf" "$BUILD/assets/models/"
+cp "$ROOT_DIR/models/chibi-yomi-int8.gguf" "$BUILD/assets/models/"
 cp "$ROOT_DIR/models/words.tsv" "$BUILD/assets/models/"
 cp "$ROOT_DIR/target/aarch64-linux-android/release/libchibitts.so" "$BUILD/lib/arm64-v8a/"
 

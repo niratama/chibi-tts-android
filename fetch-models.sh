@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Fetch pinned chibi-tts and chibi-yomi int4 models + words.tsv (Apache-2.0)
+# Fetch pinned chibi-tts and chibi-yomi int8 models + words.tsv (Apache-2.0)
 # into models/ (gitignored) with SHA-256 verification.
 set -euo pipefail
 
@@ -31,13 +31,13 @@ dl() { # name url expected_sha256
   mv "$name.tmp" "$name"
 }
 
-dl chibi-tts-int4.gguf \
-  https://huggingface.co/simulacra-inc/chibi-tts/resolve/dbf18c4be44f3f77beb3187d861aacb60336462f/chibi-runtime/chibi-tts-int4.gguf \
-  1679d028b8a70e3fe5838b1b96be94ec3f97dd375dfd7122b038b9cdd1004fe2
+dl chibi-tts-int8.gguf \
+  https://huggingface.co/simulacra-inc/chibi-tts/resolve/dbf18c4be44f3f77beb3187d861aacb60336462f/chibi-runtime/chibi-tts-int8.gguf \
+  38b778d93e4defa6567f4ecf976be129b7e39ae456b16996d4a2fe670a248b66
 
-dl chibi-yomi-int4.gguf \
-  https://huggingface.co/simulacra-inc/chibi-yomi/resolve/d76d99c3c193db5bdd3086cb1723e80fb70749fd/chibi-runtime/chibi-yomi-int4.gguf \
-  a3257c28c7c8666c9918bcd59e9865098d94382af58bb515198816bade85a873
+dl chibi-yomi-int8.gguf \
+  https://huggingface.co/simulacra-inc/chibi-yomi/resolve/d76d99c3c193db5bdd3086cb1723e80fb70749fd/chibi-runtime/chibi-yomi-int8.gguf \
+  340682bf27f951d72f36e963c93589c1267a05eaee698f82f9c539dc345feebc
 
 dl words.tsv \
   https://huggingface.co/simulacra-inc/chibi-yomi/resolve/d76d99c3c193db5bdd3086cb1723e80fb70749fd/words.tsv \

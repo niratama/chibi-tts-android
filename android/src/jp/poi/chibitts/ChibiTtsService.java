@@ -27,9 +27,9 @@ public class ChibiTtsService extends TextToSpeechService {
     public static final String VOICE_PREFIX = "ja-jp-chibi-";
 
     private static final String[] MODEL_FILES = {
-        "chibi-yomi-int4.gguf",
+        "chibi-yomi-int8.gguf",
         "words.tsv",
-        "chibi-tts-int4.gguf"
+        "chibi-tts-int8.gguf"
     };
 
     private volatile boolean initialized = false;
@@ -57,9 +57,9 @@ public class ChibiTtsService extends TextToSpeechService {
                 extractAssetIfNeeded(getAssets(), "models/" + name, new File(modelsDir, name));
             }
             int rc = NativeTts.nativeInit(
-                new File(modelsDir, "chibi-yomi-int4.gguf").getAbsolutePath(),
+                new File(modelsDir, "chibi-yomi-int8.gguf").getAbsolutePath(),
                 new File(modelsDir, "words.tsv").getAbsolutePath(),
-                new File(modelsDir, "chibi-tts-int4.gguf").getAbsolutePath()
+                new File(modelsDir, "chibi-tts-int8.gguf").getAbsolutePath()
             );
             if (rc != 0) {
                 Log.e(TAG, "nativeInit failed: rc=" + rc);
