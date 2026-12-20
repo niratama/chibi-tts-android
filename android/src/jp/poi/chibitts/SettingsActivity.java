@@ -1,6 +1,8 @@
 package jp.poi.chibitts;
 
+import android.app.ActionBar;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -8,13 +10,15 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Bundle;
+import android.preference.Preference;
+import android.preference.PreferenceCategory;
+import android.preference.PreferenceFragment;
+import android.preference.PreferenceScreen;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
 import android.speech.tts.Voice;
-import android.widget.Button;
-import android.widget.LinearLayout;
-import android.widget.ScrollView;
-import android.widget.TextView;
+import android.view.MenuItem;
+import android.widget.Toast;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -23,6 +27,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 
+@SuppressWarnings("deprecation")
 public class SettingsActivity extends Activity {
     private static final int REQ_OPEN_DICT = 1001;
 
@@ -31,126 +36,53 @@ public class SettingsActivity extends Activity {
     private static final String LONG_SAMPLE =
         "今日の東京の天気は朝からよく晴れていて、午後からは少し風が強くなる見込みなので、上着を持って出かけると安心です。";
 
-    private static final float[] PITCH_RANGE_PRESETS = { 0.7f, 0.85f, 1.0f, 1.15f, 1.3f };
-    private static final int[] SENTENCE_PAUSE_PRESETS = { 80, 120, 167, 250, 350 };
-    private static final int[] COMMA_PAUSE_PRESETS = { 0, 30, 50, 80, 120 };
-    private static final float[] GAIN_PRESETS = { 0.8f, 1.0f, 1.25f, 1.5f, 1.8f };
+    private static final String[] VOICE_LABELS = { "mio (女性)", "yamato (男性)" };
+    private static final String[] VOICE_VALUES = {
+        ChibiTtsService.VOICE_PREFIX + "mio",
+        ChibiTtsService.VOICE_PREFIX + "yamato"
+    };
+
+    private static final String[] PITCH_RANGE_LABELS = { "0.70 (抑えめ)", "0.85", "1.00 (既定)", "1.15", "1.30 (強め)" };
+    private static final float[] PITCH_RANGE_VALUES = { 0.7f, 0.85f, 1.0f, 1.15f, 1.3f };
+
+    private static final String[] SENTENCE_PAUSE_LABELS = { "80 ms (短め)", "120 ms", "167 ms (既定)", "250 ms", "350 ms (長め)" };
+    private static final int[] SENTENCE_PAUSE_VALUES = { 80, 120, 167, 250, 350 };
+
+    private static final String[] COMMA_PAUSE_LABELS = { "0 ms (なし)", "30 ms", "50 ms (既定)", "80 ms", "120 ms (長め)" };
+    private static final int[] COMMA_PAUSE_VALUES = { 0, 30, 50, 80, 120 };
+
+    private static final String[] GAIN_LABELS = { "0.80x", "1.00x (既定)", "1.25x", "1.50x", "1.80x" };
+    private static final float[] GAIN_VALUES = { 0.8f, 1.0f, 1.25f, 1.5f, 1.8f };
+
+    private static final String[] MODE_LABELS = {
+        "A: 1スレッド (句点のみ)",
+        "B: 4スレッド (句点のみ)",
+        "C: 4スレッド＋長文読点分割 (既定)"
+    };
+    private static final String[] MODE_VALUES = {
+        ChibiTtsService.MODE_1T,
+        ChibiTtsService.MODE_4T,
+        ChibiTtsService.MODE_4T_COMMA
+    };
 
     private TextToSpeech tts;
-    private TextView statusView;
-    private TextView modeView;
-    private Button btnPitchRange;
-    private Button btnSentencePause;
-    private Button btnCommaPause;
-    private Button btnGain;
-    private TextView dictView;
+    private volatile boolean ttsReady = false;
     private volatile long speakStartNs = 0L;
+    private volatile String lastStatus = "初期化中...";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
-        ScrollView scroll = new ScrollView(this);
-        LinearLayout layout = new LinearLayout(this);
-        layout.setOrientation(LinearLayout.VERTICAL);
-        int pad = (int) (10 * getResources().getDisplayMetrics().density);
-        layout.setPadding(pad, pad, pad, pad);
+        if (savedInstanceState == null) {
+            getFragmentManager()
+                .beginTransaction()
+                .replace(android.R.id.content, new MainPrefsFragment())
+                .commit();
+        }
 
-        statusView = new TextView(this);
-        statusView.setText("chibi-tts: 初期化中...");
-        statusView.setTextSize(13f);
-        layout.addView(statusView);
-
-        modeView = new TextView(this);
-        modeView.setTextSize(13f);
-        layout.addView(modeView);
-
-        Button btnMode1t = new Button(this);
-        btnMode1t.setText("A: 1スレッド (句点のみ)");
-        btnMode1t.setOnClickListener(v -> setPerfMode(ChibiTtsService.MODE_1T));
-        layout.addView(btnMode1t);
-
-        Button btnMode4t = new Button(this);
-        btnMode4t.setText("B: 4スレッド (句点のみ)");
-        btnMode4t.setOnClickListener(v -> setPerfMode(ChibiTtsService.MODE_4T));
-        layout.addView(btnMode4t);
-
-        Button btnMode4tComma = new Button(this);
-        btnMode4tComma.setText("C: 4スレッド＋長文読点分割");
-        btnMode4tComma.setOnClickListener(v -> setPerfMode(ChibiTtsService.MODE_4T_COMMA));
-        layout.addView(btnMode4tComma);
-
-        // Tunable synthesis parameters (cycle on tap for small-screen usability)
-        btnPitchRange = new Button(this);
-        btnPitchRange.setOnClickListener(v -> cyclePitchRange());
-        layout.addView(btnPitchRange);
-
-        btnSentencePause = new Button(this);
-        btnSentencePause.setOnClickListener(v -> cycleSentencePause());
-        layout.addView(btnSentencePause);
-
-        btnCommaPause = new Button(this);
-        btnCommaPause.setOnClickListener(v -> cycleCommaPause());
-        layout.addView(btnCommaPause);
-
-        btnGain = new Button(this);
-        btnGain.setOnClickListener(v -> cycleGain());
-        layout.addView(btnGain);
-
-        Button btnResetTuning = new Button(this);
-        btnResetTuning.setText("音質パラメータを既定に戻す");
-        btnResetTuning.setOnClickListener(v -> resetTuning());
-        layout.addView(btnResetTuning);
-
-        // Custom dictionary section (no on-screen keyboard needed)
-        dictView = new TextView(this);
-        dictView.setTextSize(13f);
-        layout.addView(dictView);
-
-        Button btnImportFile = new Button(this);
-        btnImportFile.setText("辞書TSVをファイルから取込");
-        btnImportFile.setOnClickListener(v -> openDictFilePicker());
-        layout.addView(btnImportFile);
-
-        Button btnImportClip = new Button(this);
-        btnImportClip.setText("辞書をクリップボードから取込");
-        btnImportClip.setOnClickListener(v -> importDictFromClipboard());
-        layout.addView(btnImportClip);
-
-        Button btnClearDict = new Button(this);
-        btnClearDict.setText("カスタム辞書をクリア");
-        btnClearDict.setOnClickListener(v -> saveCustomDict(""));
-        layout.addView(btnClearDict);
-
-        // Test & system TTS buttons
-        Button btnLong = new Button(this);
-        btnLong.setText("長文テスト (TTFA計測)");
-        btnLong.setOnClickListener(v -> speakCurrentVoice(LONG_SAMPLE, "long"));
-        layout.addView(btnLong);
-
-        Button btnMio = new Button(this);
-        btnMio.setText("mio を既定にしてテスト");
-        btnMio.setOnClickListener(v -> speakWith("mio", SHORT_SAMPLE));
-        layout.addView(btnMio);
-
-        Button btnYamato = new Button(this);
-        btnYamato.setText("yamato を既定にしてテスト");
-        btnYamato.setOnClickListener(v -> speakWith("yamato", SHORT_SAMPLE));
-        layout.addView(btnYamato);
-
-        Button btnSys = new Button(this);
-        btnSys.setText("Android TTS 設定を開く");
-        btnSys.setOnClickListener(v -> {
-            Intent intent = new Intent("com.android.settings.TTS_SETTINGS");
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(intent);
-        });
-        layout.addView(btnSys);
-
-        scroll.addView(layout);
-        setContentView(scroll);
-
-        refreshAllLabels();
+        getFragmentManager().addOnBackStackChangedListener(this::updateActionBar);
+        updateActionBar();
 
         tts = new TextToSpeech(this, status -> runOnUiThread(() -> {
             if (status == TextToSpeech.SUCCESS) {
@@ -159,159 +91,109 @@ public class SettingsActivity extends Activity {
                     @Override
                     public void onStart(String utteranceId) {
                         long ms = (System.nanoTime() - speakStartNs) / 1_000_000L;
-                        runOnUiThread(() -> statusView.setText("発声開始 (" + utteranceId + "): " + ms + " ms"));
+                        updateStatus("発声開始 (" + utteranceId + "): " + ms + " ms");
                     }
 
                     @Override
                     public void onDone(String utteranceId) {
                         long ms = (System.nanoTime() - speakStartNs) / 1_000_000L;
-                        runOnUiThread(() -> statusView.setText("完了 (" + utteranceId + "): 計 " + ms + " ms"));
+                        updateStatus("完了 (" + utteranceId + "): 計 " + ms + " ms");
                     }
 
                     @Override
                     public void onError(String utteranceId) {
-                        runOnUiThread(() -> statusView.setText("エラー (" + utteranceId + ")"));
+                        updateStatus("エラー (" + utteranceId + ")");
                     }
                 });
-                statusView.setText("chibi-tts: 準備完了 (24 kHz / int8)");
+                ttsReady = true;
+                updateStatus("準備完了 (24 kHz / int8)");
             } else {
-                statusView.setText("chibi-tts: 初期化失敗 (" + status + ")");
+                updateStatus("初期化失敗 (" + status + ")");
             }
         }), getPackageName());
     }
 
-    private SharedPreferences prefs() {
+    private void updateActionBar() {
+        ActionBar ab = getActionBar();
+        if (ab == null) return;
+        boolean inSub = getFragmentManager().getBackStackEntryCount() > 0;
+        ab.setDisplayHomeAsUpEnabled(inSub);
+        ab.setTitle(inSub ? "デバッグ" : getString(R.string.app_name));
+    }
+
+    @Override
+    public boolean onOptionsItemSelected(MenuItem item) {
+        if (item.getItemId() == android.R.id.home && getFragmentManager().getBackStackEntryCount() > 0) {
+            getFragmentManager().popBackStack();
+            return true;
+        }
+        return super.onOptionsItemSelected(item);
+    }
+
+    SharedPreferences prefs() {
         return getSharedPreferences(ChibiTtsService.PREFS_NAME, Context.MODE_PRIVATE);
     }
 
-    private void refreshAllLabels() {
-        SharedPreferences p = prefs();
-        String mode = p.getString(ChibiTtsService.KEY_PERF_MODE, ChibiTtsService.MODE_4T_COMMA);
-        String label;
-        if (ChibiTtsService.MODE_4T.equals(mode)) {
-            label = "B: 4スレッド (句点のみ)";
-        } else if (ChibiTtsService.MODE_1T.equals(mode)) {
-            label = "A: 1スレッド (句点のみ)";
-        } else {
-            label = "C: 4スレッド＋長文読点分割";
-        }
-        modeView.setText("モード: " + label);
-
-        float pitchRange = p.getFloat(ChibiTtsService.KEY_PITCH_RANGE, ChibiTtsService.DEFAULT_PITCH_RANGE);
-        int sentencePause = p.getInt(ChibiTtsService.KEY_SENTENCE_PAUSE_MS, ChibiTtsService.DEFAULT_SENTENCE_PAUSE_MS);
-        int commaPause = p.getInt(ChibiTtsService.KEY_COMMA_PAUSE_MS, ChibiTtsService.DEFAULT_COMMA_PAUSE_MS);
-        float gain = p.getFloat(ChibiTtsService.KEY_GAIN, ChibiTtsService.DEFAULT_GAIN);
-
-        btnPitchRange.setText(String.format(Locale.US, "抑揚 (pitch_range): %.2f", pitchRange));
-        btnSentencePause.setText("文間ポーズ: " + sentencePause + " ms");
-        btnCommaPause.setText("読点ポーズ: " + commaPause + " ms");
-        btnGain.setText(String.format(Locale.US, "音量ゲイン: %.2fx", gain));
-
-        refreshDictLabel();
+    void updateStatus(String msg) {
+        lastStatus = msg;
+        runOnUiThread(() -> {
+            android.app.Fragment f = getFragmentManager().findFragmentById(android.R.id.content);
+            if (f instanceof DebugPrefsFragment) {
+                ((DebugPrefsFragment) f).refresh();
+            } else if (f instanceof MainPrefsFragment) {
+                ((MainPrefsFragment) f).refresh();
+            }
+        });
     }
 
-    private void refreshDictLabel() {
-        File f = new File(getFilesDir(), ChibiTtsService.CUSTOM_DICT_FILE);
-        int lines = 0;
-        if (f.isFile()) {
-            try {
-                String content = ChibiTtsService.readUtf8File(f);
-                for (String raw : content.split("\n")) {
-                    String s = raw.trim();
-                    if (!s.isEmpty() && !s.startsWith("#") && (s.contains("\t") || s.contains(","))) {
-                        lines++;
-                    }
+    String getLastStatus() {
+        return lastStatus;
+    }
+
+    void openDebugScreen() {
+        getFragmentManager()
+            .beginTransaction()
+            .replace(android.R.id.content, new DebugPrefsFragment())
+            .addToBackStack("debug")
+            .commit();
+    }
+
+    void speakSample(boolean longText) {
+        if (!ttsReady || tts == null) {
+            Toast.makeText(this, "エンジン初期化中です", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String fullName = prefs().getString(ChibiTtsService.KEY_DEFAULT_VOICE, VOICE_VALUES[0]);
+        if (tts.getVoices() != null) {
+            for (Voice v : tts.getVoices()) {
+                if (fullName.equals(v.getName())) {
+                    tts.setVoice(v);
+                    break;
                 }
-            } catch (Exception ignored) {
             }
         }
-        dictView.setText("カスタム辞書: " + lines + " 語 (単語<TAB>読み)");
+        String tag = longText ? "long" : "sample";
+        speakStartNs = System.nanoTime();
+        updateStatus("合成中 (" + tag + ")...");
+        tts.speak(longText ? LONG_SAMPLE : SHORT_SAMPLE, TextToSpeech.QUEUE_FLUSH, null, tag);
     }
 
-    private void setPerfMode(String mode) {
-        prefs().edit().putString(ChibiTtsService.KEY_PERF_MODE, mode).apply();
-        refreshAllLabels();
-    }
-
-    private void cyclePitchRange() {
-        float cur = prefs().getFloat(ChibiTtsService.KEY_PITCH_RANGE, ChibiTtsService.DEFAULT_PITCH_RANGE);
-        float next = PITCH_RANGE_PRESETS[0];
-        for (int i = 0; i < PITCH_RANGE_PRESETS.length; i++) {
-            if (Math.abs(PITCH_RANGE_PRESETS[i] - cur) < 0.01f) {
-                next = PITCH_RANGE_PRESETS[(i + 1) % PITCH_RANGE_PRESETS.length];
-                break;
-            }
-        }
-        prefs().edit().putFloat(ChibiTtsService.KEY_PITCH_RANGE, next).apply();
-        refreshAllLabels();
-    }
-
-    private void cycleSentencePause() {
-        int cur = prefs().getInt(ChibiTtsService.KEY_SENTENCE_PAUSE_MS, ChibiTtsService.DEFAULT_SENTENCE_PAUSE_MS);
-        int next = SENTENCE_PAUSE_PRESETS[0];
-        for (int i = 0; i < SENTENCE_PAUSE_PRESETS.length; i++) {
-            if (SENTENCE_PAUSE_PRESETS[i] == cur) {
-                next = SENTENCE_PAUSE_PRESETS[(i + 1) % SENTENCE_PAUSE_PRESETS.length];
-                break;
-            }
-        }
-        prefs().edit().putInt(ChibiTtsService.KEY_SENTENCE_PAUSE_MS, next).apply();
-        refreshAllLabels();
-    }
-
-    private void cycleCommaPause() {
-        int cur = prefs().getInt(ChibiTtsService.KEY_COMMA_PAUSE_MS, ChibiTtsService.DEFAULT_COMMA_PAUSE_MS);
-        int next = COMMA_PAUSE_PRESETS[0];
-        for (int i = 0; i < COMMA_PAUSE_PRESETS.length; i++) {
-            if (COMMA_PAUSE_PRESETS[i] == cur) {
-                next = COMMA_PAUSE_PRESETS[(i + 1) % COMMA_PAUSE_PRESETS.length];
-                break;
-            }
-        }
-        prefs().edit().putInt(ChibiTtsService.KEY_COMMA_PAUSE_MS, next).apply();
-        refreshAllLabels();
-    }
-
-    private void cycleGain() {
-        float cur = prefs().getFloat(ChibiTtsService.KEY_GAIN, ChibiTtsService.DEFAULT_GAIN);
-        float next = GAIN_PRESETS[0];
-        for (int i = 0; i < GAIN_PRESETS.length; i++) {
-            if (Math.abs(GAIN_PRESETS[i] - cur) < 0.01f) {
-                next = GAIN_PRESETS[(i + 1) % GAIN_PRESETS.length];
-                break;
-            }
-        }
-        prefs().edit().putFloat(ChibiTtsService.KEY_GAIN, next).apply();
-        refreshAllLabels();
-    }
-
-    private void resetTuning() {
-        prefs().edit()
-            .putFloat(ChibiTtsService.KEY_PITCH_RANGE, ChibiTtsService.DEFAULT_PITCH_RANGE)
-            .putInt(ChibiTtsService.KEY_SENTENCE_PAUSE_MS, ChibiTtsService.DEFAULT_SENTENCE_PAUSE_MS)
-            .putInt(ChibiTtsService.KEY_COMMA_PAUSE_MS, ChibiTtsService.DEFAULT_COMMA_PAUSE_MS)
-            .putFloat(ChibiTtsService.KEY_GAIN, ChibiTtsService.DEFAULT_GAIN)
-            .apply();
-        refreshAllLabels();
-        statusView.setText("音質パラメータを既定に戻しました");
-    }
-
-    private void openDictFilePicker() {
+    void openDictFilePicker() {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("*/*");
         startActivityForResult(intent, REQ_OPEN_DICT);
     }
 
-    private void importDictFromClipboard() {
+    void importDictFromClipboard() {
         ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
         if (cm == null || !cm.hasPrimaryClip()) {
-            statusView.setText("クリップボードが空です");
+            Toast.makeText(this, "クリップボードが空です", Toast.LENGTH_SHORT).show();
             return;
         }
         ClipData clip = cm.getPrimaryClip();
         if (clip == null || clip.getItemCount() == 0) {
-            statusView.setText("クリップボードが空です");
+            Toast.makeText(this, "クリップボードが空です", Toast.LENGTH_SHORT).show();
             return;
         }
         CharSequence cs = clip.getItemAt(0).coerceToText(this);
@@ -334,12 +216,12 @@ public class SettingsActivity extends Activity {
                 }
                 saveCustomDict(out.toString(StandardCharsets.UTF_8.name()));
             } catch (Exception e) {
-                statusView.setText("辞書読込エラー: " + e.getMessage());
+                Toast.makeText(this, "辞書読込エラー: " + e.getMessage(), Toast.LENGTH_LONG).show();
             }
         }
     }
 
-    private void saveCustomDict(String tsv) {
+    void saveCustomDict(String tsv) {
         File dst = new File(getFilesDir(), ChibiTtsService.CUSTOM_DICT_FILE);
         try {
             if (tsv == null || tsv.trim().isEmpty()) {
@@ -347,45 +229,36 @@ public class SettingsActivity extends Activity {
                     dst.delete();
                 }
                 NativeTts.nativeSetCustomDict("");
-                refreshDictLabel();
-                statusView.setText("カスタム辞書をクリアしました");
-                return;
-            }
-            try (FileOutputStream out = new FileOutputStream(dst)) {
-                out.write(tsv.getBytes(StandardCharsets.UTF_8));
-            }
-            int count = NativeTts.nativeSetCustomDict(tsv);
-            refreshDictLabel();
-            statusView.setText("カスタム辞書を更新しました (" + Math.max(count, 0) + " 語)");
-        } catch (Exception e) {
-            statusView.setText("辞書保存エラー: " + e.getMessage());
-        }
-    }
-
-    private void speakCurrentVoice(String text, String tag) {
-        String fullName = prefs().getString(ChibiTtsService.KEY_DEFAULT_VOICE, ChibiTtsService.VOICE_PREFIX + "mio");
-        speakInternal(fullName, text, tag);
-    }
-
-    private void speakWith(String voiceShort, String text) {
-        String fullName = ChibiTtsService.VOICE_PREFIX + voiceShort;
-        prefs().edit().putString(ChibiTtsService.KEY_DEFAULT_VOICE, fullName).apply();
-        speakInternal(fullName, text, voiceShort);
-    }
-
-    private void speakInternal(String fullName, String text, String tag) {
-        if (tts == null) return;
-        if (tts.getVoices() != null) {
-            for (Voice v : tts.getVoices()) {
-                if (fullName.equals(v.getName())) {
-                    tts.setVoice(v);
-                    break;
+                Toast.makeText(this, "カスタム辞書をクリアしました", Toast.LENGTH_SHORT).show();
+            } else {
+                try (FileOutputStream out = new FileOutputStream(dst)) {
+                    out.write(tsv.getBytes(StandardCharsets.UTF_8));
                 }
+                int count = NativeTts.nativeSetCustomDict(tsv);
+                Toast.makeText(this, "カスタム辞書を更新 (" + Math.max(count, 0) + " 語)", Toast.LENGTH_SHORT).show();
+            }
+            updateStatus(lastStatus);
+        } catch (Exception e) {
+            Toast.makeText(this, "辞書保存エラー: " + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    int countCustomDictEntries() {
+        File f = new File(getFilesDir(), ChibiTtsService.CUSTOM_DICT_FILE);
+        int lines = 0;
+        if (f.isFile()) {
+            try {
+                String content = ChibiTtsService.readUtf8File(f);
+                for (String raw : content.split("\n")) {
+                    String s = raw.trim();
+                    if (!s.isEmpty() && !s.startsWith("#") && (s.contains("\t") || s.contains(","))) {
+                        lines++;
+                    }
+                }
+            } catch (Exception ignored) {
             }
         }
-        speakStartNs = System.nanoTime();
-        statusView.setText("合成中 (" + tag + ")...");
-        tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, tag);
+        return lines;
     }
 
     @Override
@@ -395,5 +268,321 @@ public class SettingsActivity extends Activity {
             tts.shutdown();
         }
         super.onDestroy();
+    }
+
+    public static class MainPrefsFragment extends PreferenceFragment {
+        private Preference pVoice;
+        private Preference pPitchRange;
+        private Preference pSentencePause;
+        private Preference pCommaPause;
+        private Preference pGain;
+        private Preference pImportFile;
+        private Preference pDebug;
+
+        @Override
+        public void onCreate(Bundle savedInstanceState) {
+            super.onCreate(savedInstanceState);
+            SettingsActivity act = (SettingsActivity) getActivity();
+            PreferenceScreen root = getPreferenceManager().createPreferenceScreen(act);
+
+            // --- 音声 ---
+            PreferenceCategory catVoice = new PreferenceCategory(act);
+            catVoice.setTitle("音声");
+            root.addPreference(catVoice);
+
+            pVoice = new Preference(act);
+            pVoice.setTitle("既定の話者");
+            pVoice.setOnPreferenceClickListener(p -> {
+                String cur = act.prefs().getString(ChibiTtsService.KEY_DEFAULT_VOICE, VOICE_VALUES[0]);
+                int checked = VOICE_VALUES[1].equals(cur) ? 1 : 0;
+                new AlertDialog.Builder(act)
+                    .setTitle("既定の話者")
+                    .setSingleChoiceItems(VOICE_LABELS, checked, (d, which) -> {
+                        act.prefs().edit().putString(ChibiTtsService.KEY_DEFAULT_VOICE, VOICE_VALUES[which]).apply();
+                        refresh();
+                        d.dismiss();
+                    })
+                    .setNegativeButton("キャンセル", null)
+                    .show();
+                return true;
+            });
+            catVoice.addPreference(pVoice);
+
+            Preference pSample = new Preference(act);
+            pSample.setTitle("サンプルを再生");
+            pSample.setSummary("現在の話者・音質設定で試聴します");
+            pSample.setOnPreferenceClickListener(p -> {
+                act.speakSample(false);
+                return true;
+            });
+            catVoice.addPreference(pSample);
+
+            // --- 音質・間 ---
+            PreferenceCategory catTuning = new PreferenceCategory(act);
+            catTuning.setTitle("音質・間");
+            root.addPreference(catTuning);
+
+            pPitchRange = new Preference(act);
+            pPitchRange.setTitle("抑揚 (pitch_range)");
+            pPitchRange.setOnPreferenceClickListener(p -> {
+                float cur = act.prefs().getFloat(ChibiTtsService.KEY_PITCH_RANGE, ChibiTtsService.DEFAULT_PITCH_RANGE);
+                int checked = findFloatIndex(PITCH_RANGE_VALUES, cur, 2);
+                new AlertDialog.Builder(act)
+                    .setTitle("抑揚 (pitch_range)")
+                    .setSingleChoiceItems(PITCH_RANGE_LABELS, checked, (d, which) -> {
+                        act.prefs().edit().putFloat(ChibiTtsService.KEY_PITCH_RANGE, PITCH_RANGE_VALUES[which]).apply();
+                        refresh();
+                        d.dismiss();
+                    })
+                    .setNegativeButton("キャンセル", null)
+                    .show();
+                return true;
+            });
+            catTuning.addPreference(pPitchRange);
+
+            pSentencePause = new Preference(act);
+            pSentencePause.setTitle("文間ポーズ");
+            pSentencePause.setOnPreferenceClickListener(p -> {
+                int cur = act.prefs().getInt(ChibiTtsService.KEY_SENTENCE_PAUSE_MS, ChibiTtsService.DEFAULT_SENTENCE_PAUSE_MS);
+                int checked = findIntIndex(SENTENCE_PAUSE_VALUES, cur, 2);
+                new AlertDialog.Builder(act)
+                    .setTitle("文間ポーズ")
+                    .setSingleChoiceItems(SENTENCE_PAUSE_LABELS, checked, (d, which) -> {
+                        act.prefs().edit().putInt(ChibiTtsService.KEY_SENTENCE_PAUSE_MS, SENTENCE_PAUSE_VALUES[which]).apply();
+                        refresh();
+                        d.dismiss();
+                    })
+                    .setNegativeButton("キャンセル", null)
+                    .show();
+                return true;
+            });
+            catTuning.addPreference(pSentencePause);
+
+            pCommaPause = new Preference(act);
+            pCommaPause.setTitle("読点ポーズ");
+            pCommaPause.setOnPreferenceClickListener(p -> {
+                int cur = act.prefs().getInt(ChibiTtsService.KEY_COMMA_PAUSE_MS, ChibiTtsService.DEFAULT_COMMA_PAUSE_MS);
+                int checked = findIntIndex(COMMA_PAUSE_VALUES, cur, 2);
+                new AlertDialog.Builder(act)
+                    .setTitle("読点ポーズ")
+                    .setSingleChoiceItems(COMMA_PAUSE_LABELS, checked, (d, which) -> {
+                        act.prefs().edit().putInt(ChibiTtsService.KEY_COMMA_PAUSE_MS, COMMA_PAUSE_VALUES[which]).apply();
+                        refresh();
+                        d.dismiss();
+                    })
+                    .setNegativeButton("キャンセル", null)
+                    .show();
+                return true;
+            });
+            catTuning.addPreference(pCommaPause);
+
+            pGain = new Preference(act);
+            pGain.setTitle("音量ゲイン");
+            pGain.setOnPreferenceClickListener(p -> {
+                float cur = act.prefs().getFloat(ChibiTtsService.KEY_GAIN, ChibiTtsService.DEFAULT_GAIN);
+                int checked = findFloatIndex(GAIN_VALUES, cur, 1);
+                new AlertDialog.Builder(act)
+                    .setTitle("音量ゲイン")
+                    .setSingleChoiceItems(GAIN_LABELS, checked, (d, which) -> {
+                        act.prefs().edit().putFloat(ChibiTtsService.KEY_GAIN, GAIN_VALUES[which]).apply();
+                        refresh();
+                        d.dismiss();
+                    })
+                    .setNegativeButton("キャンセル", null)
+                    .show();
+                return true;
+            });
+            catTuning.addPreference(pGain);
+
+            Preference pReset = new Preference(act);
+            pReset.setTitle("音質パラメータを既定に戻す");
+            pReset.setOnPreferenceClickListener(p -> {
+                act.prefs().edit()
+                    .putFloat(ChibiTtsService.KEY_PITCH_RANGE, ChibiTtsService.DEFAULT_PITCH_RANGE)
+                    .putInt(ChibiTtsService.KEY_SENTENCE_PAUSE_MS, ChibiTtsService.DEFAULT_SENTENCE_PAUSE_MS)
+                    .putInt(ChibiTtsService.KEY_COMMA_PAUSE_MS, ChibiTtsService.DEFAULT_COMMA_PAUSE_MS)
+                    .putFloat(ChibiTtsService.KEY_GAIN, ChibiTtsService.DEFAULT_GAIN)
+                    .apply();
+                refresh();
+                Toast.makeText(act, "音質パラメータを既定に戻しました", Toast.LENGTH_SHORT).show();
+                return true;
+            });
+            catTuning.addPreference(pReset);
+
+            // --- カスタム辞書 ---
+            PreferenceCategory catDict = new PreferenceCategory(act);
+            catDict.setTitle("カスタム辞書");
+            root.addPreference(catDict);
+
+            pImportFile = new Preference(act);
+            pImportFile.setTitle("ファイルから取り込み (TSV)");
+            pImportFile.setOnPreferenceClickListener(p -> {
+                act.openDictFilePicker();
+                return true;
+            });
+            catDict.addPreference(pImportFile);
+
+            Preference pImportClip = new Preference(act);
+            pImportClip.setTitle("クリップボードから取り込み");
+            pImportClip.setSummary("1行1語: 単語<TAB>読み");
+            pImportClip.setOnPreferenceClickListener(p -> {
+                act.importDictFromClipboard();
+                return true;
+            });
+            catDict.addPreference(pImportClip);
+
+            Preference pClearDict = new Preference(act);
+            pClearDict.setTitle("カスタム辞書をクリア");
+            pClearDict.setOnPreferenceClickListener(p -> {
+                act.saveCustomDict("");
+                return true;
+            });
+            catDict.addPreference(pClearDict);
+
+            // --- その他 ---
+            PreferenceCategory catOther = new PreferenceCategory(act);
+            catOther.setTitle("その他");
+            root.addPreference(catOther);
+
+            Preference pSysTts = new Preference(act);
+            pSysTts.setTitle("Android の TTS 設定");
+            pSysTts.setSummary("優先エンジンの切替");
+            pSysTts.setOnPreferenceClickListener(p -> {
+                Intent intent = new Intent("com.android.settings.TTS_SETTINGS");
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(intent);
+                return true;
+            });
+            catOther.addPreference(pSysTts);
+
+            pDebug = new Preference(act);
+            pDebug.setTitle("デバッグ");
+            pDebug.setOnPreferenceClickListener(p -> {
+                act.openDebugScreen();
+                return true;
+            });
+            catOther.addPreference(pDebug);
+
+            setPreferenceScreen(root);
+            refresh();
+        }
+
+        @Override
+        public void onResume() {
+            super.onResume();
+            refresh();
+        }
+
+        void refresh() {
+            SettingsActivity act = (SettingsActivity) getActivity();
+            if (act == null || pVoice == null) return;
+            SharedPreferences p = act.prefs();
+
+            String voice = p.getString(ChibiTtsService.KEY_DEFAULT_VOICE, VOICE_VALUES[0]);
+            pVoice.setSummary(VOICE_VALUES[1].equals(voice) ? VOICE_LABELS[1] : VOICE_LABELS[0]);
+
+            float pitchRange = p.getFloat(ChibiTtsService.KEY_PITCH_RANGE, ChibiTtsService.DEFAULT_PITCH_RANGE);
+            int sentencePause = p.getInt(ChibiTtsService.KEY_SENTENCE_PAUSE_MS, ChibiTtsService.DEFAULT_SENTENCE_PAUSE_MS);
+            int commaPause = p.getInt(ChibiTtsService.KEY_COMMA_PAUSE_MS, ChibiTtsService.DEFAULT_COMMA_PAUSE_MS);
+            float gain = p.getFloat(ChibiTtsService.KEY_GAIN, ChibiTtsService.DEFAULT_GAIN);
+
+            pPitchRange.setSummary(String.format(Locale.US, "%.2f", pitchRange));
+            pSentencePause.setSummary(sentencePause + " ms");
+            pCommaPause.setSummary(commaPause + " ms");
+            pGain.setSummary(String.format(Locale.US, "%.2fx", gain));
+
+            int dictCount = act.countCustomDictEntries();
+            pImportFile.setSummary("現在 " + dictCount + " 語 (単語<TAB>読み)");
+
+            String mode = p.getString(ChibiTtsService.KEY_PERF_MODE, ChibiTtsService.MODE_4T_COMMA);
+            int modeIdx = findModeIndex(mode);
+            pDebug.setSummary(MODE_LABELS[modeIdx]);
+        }
+    }
+
+    public static class DebugPrefsFragment extends PreferenceFragment {
+        private Preference pStatus;
+        private Preference pMode;
+
+        @Override
+        public void onCreate(Bundle savedInstanceState) {
+            super.onCreate(savedInstanceState);
+            SettingsActivity act = (SettingsActivity) getActivity();
+            PreferenceScreen root = getPreferenceManager().createPreferenceScreen(act);
+
+            PreferenceCategory catDiag = new PreferenceCategory(act);
+            catDiag.setTitle("動作・ベンチマーク");
+            root.addPreference(catDiag);
+
+            pStatus = new Preference(act);
+            pStatus.setTitle("状態 / 計測結果");
+            pStatus.setSelectable(false);
+            catDiag.addPreference(pStatus);
+
+            pMode = new Preference(act);
+            pMode.setTitle("動作モード");
+            pMode.setOnPreferenceClickListener(p -> {
+                String cur = act.prefs().getString(ChibiTtsService.KEY_PERF_MODE, ChibiTtsService.MODE_4T_COMMA);
+                int checked = findModeIndex(cur);
+                new AlertDialog.Builder(act)
+                    .setTitle("動作モード")
+                    .setSingleChoiceItems(MODE_LABELS, checked, (d, which) -> {
+                        act.prefs().edit().putString(ChibiTtsService.KEY_PERF_MODE, MODE_VALUES[which]).apply();
+                        refresh();
+                        d.dismiss();
+                    })
+                    .setNegativeButton("キャンセル", null)
+                    .show();
+                return true;
+            });
+            catDiag.addPreference(pMode);
+
+            Preference pLong = new Preference(act);
+            pLong.setTitle("長文テスト (TTFA 計測)");
+            pLong.setSummary("56文字の長文で発声開始時間を計測");
+            pLong.setOnPreferenceClickListener(p -> {
+                act.speakSample(true);
+                return true;
+            });
+            catDiag.addPreference(pLong);
+
+            setPreferenceScreen(root);
+            refresh();
+        }
+
+        @Override
+        public void onResume() {
+            super.onResume();
+            refresh();
+        }
+
+        void refresh() {
+            SettingsActivity act = (SettingsActivity) getActivity();
+            if (act == null || pStatus == null) return;
+            pStatus.setSummary(act.getLastStatus());
+            String mode = act.prefs().getString(ChibiTtsService.KEY_PERF_MODE, ChibiTtsService.MODE_4T_COMMA);
+            pMode.setSummary(MODE_LABELS[findModeIndex(mode)]);
+        }
+    }
+
+    private static int findFloatIndex(float[] arr, float val, int fallback) {
+        for (int i = 0; i < arr.length; i++) {
+            if (Math.abs(arr[i] - val) < 0.01f) return i;
+        }
+        return fallback;
+    }
+
+    private static int findIntIndex(int[] arr, int val, int fallback) {
+        for (int i = 0; i < arr.length; i++) {
+            if (arr[i] == val) return i;
+        }
+        return fallback;
+    }
+
+    private static int findModeIndex(String mode) {
+        for (int i = 0; i < MODE_VALUES.length; i++) {
+            if (MODE_VALUES[i].equals(mode)) return i;
+        }
+        return 2;
     }
 }
