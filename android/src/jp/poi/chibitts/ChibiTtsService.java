@@ -22,6 +22,10 @@ public class ChibiTtsService extends TextToSpeechService {
     private static final String TAG = "ChibiTtsService";
     public static final String PREFS_NAME = "chibi_tts_prefs";
     public static final String KEY_DEFAULT_VOICE = "default_voice";
+    public static final String KEY_PERF_MODE = "perf_mode";
+    public static final String MODE_1T = "1t";
+    public static final String MODE_4T = "4t";
+    public static final String MODE_4T_COMMA = "4t_comma";
     public static final String VOICE_PREFIX = "ja-jp-chibi-";
 
     private static final String[] MODEL_FILES = {
@@ -213,6 +217,12 @@ public class ChibiTtsService extends TextToSpeechService {
             return;
         }
 
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        String mode = prefs.getString(KEY_PERF_MODE, MODE_1T);
+        int threads = MODE_1T.equals(mode) ? 1 : 4;
+        boolean commaSplit = MODE_4T_COMMA.equals(mode);
+        NativeTts.nativeSetThreads(threads);
+
         int voiceIdx = resolveVoiceIndex(request.getVoiceName());
         float speed = Math.max(0.25f, Math.min(4.0f, request.getSpeechRate() / 100.0f));
         float pitchRatio = Math.max(0.5f, Math.min(2.0f, request.getPitch() / 100.0f));
@@ -222,6 +232,8 @@ public class ChibiTtsService extends TextToSpeechService {
             return;
         }
         final int maxBuf = Math.max(4096, callback.getMaxBufferSize());
+        final long startNs = System.nanoTime();
+        final long[] firstChunkMs = new long[] { -1L };
 
         int rc = NativeTts.nativeSynthesize(
             text,
@@ -229,7 +241,11 @@ public class ChibiTtsService extends TextToSpeechService {
             speed,
             pitchShift,
             1.0f,
+            commaSplit,
             pcm -> {
+                if (firstChunkMs[0] < 0) {
+                    firstChunkMs[0] = (System.nanoTime() - startNs) / 1_000_000L;
+                }
                 int offset = 0;
                 while (offset < pcm.length) {
                     int len = Math.min(maxBuf, pcm.length - offset);
@@ -242,10 +258,13 @@ public class ChibiTtsService extends TextToSpeechService {
             }
         );
 
+        long totalMs = (System.nanoTime() - startNs) / 1_000_000L;
         if (rc < 0) {
-            Log.w(TAG, "nativeSynthesize failed: rc=" + rc + " len=" + text.length());
+            Log.w(TAG, "nativeSynthesize failed: rc=" + rc + " mode=" + mode + " len=" + text.length());
             callback.error();
         } else {
+            Log.i(TAG, "synth mode=" + mode + " len=" + text.length()
+                + " ttfa=" + firstChunkMs[0] + "ms total=" + totalMs + "ms rc=" + rc);
             callback.done();
         }
     }

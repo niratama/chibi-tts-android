@@ -17,6 +17,7 @@ public final class NativeTts {
     );
     public static native int nativeSampleRate();
     public static native String[] nativeVoices();
+    public static native void nativeSetThreads(int threads);
     public static native void nativeCancel();
     public static native int nativeSynthesize(
         String text,
@@ -24,6 +25,7 @@ public final class NativeTts {
         float speed,
         float pitchShift,
         float pitchRange,
+        boolean commaSplit,
         AudioCallback callback
     );
 }

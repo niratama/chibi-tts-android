@@ -283,6 +283,36 @@ pub fn shorter(text: &str) -> Vec<String> {
     ]
 }
 
+/// Split a long sentence (> `threshold` chars) at commas outside brackets so the
+/// first chunk can start playing early. Keeps chunks at least 8 chars so short
+/// lead-ins (e.g. "また、") stay attached to the following clause.
+pub fn split_long_comma(text: &str, threshold: usize) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= threshold {
+        return vec![text.to_string()];
+    }
+    let mut depth: usize = 0;
+    let min_side = 8usize;
+    for (i, &ch) in chars.iter().enumerate() {
+        if OPENING.contains(ch) {
+            depth += 1;
+        } else if CLOSING.contains(ch) && depth > 0 {
+            depth -= 1;
+        } else if depth == 0 && "、，,".contains(ch) {
+            let left_len = i + 1;
+            let right_len = chars.len() - left_len;
+            if left_len >= min_side && right_len >= min_side {
+                let left: String = chars[..left_len].iter().collect();
+                let right: String = chars[left_len..].iter().collect();
+                let mut out = vec![left.trim().to_string()];
+                out.extend(split_long_comma(right.trim(), threshold));
+                return out;
+            }
+        }
+    }
+    vec![text.to_string()]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -373,5 +403,26 @@ mod tests {
             .map(String::from)
             .collect();
         assert!(from_layer1(&empty_layer, &[0, 0, 0], &model_syms, 4).is_none());
+    }
+
+    #[test]
+    fn split_long_comma_splits_only_long_sentences_at_reasonable_commas() {
+        // Short sentence stays intact
+        assert_eq!(
+            split_long_comma("今日は晴れ、明日は雨です。", 28),
+            vec!["今日は晴れ、明日は雨です。"]
+        );
+        // Long sentence splits at first comma with >= 8 chars on each side
+        let long = "今日の東京の天気は朝からよく晴れていて、午後からは少し風が強くなる見込みなので、上着を持って出かけると安心です。";
+        let chunks = split_long_comma(long, 28);
+        assert_eq!(chunks.len(), 3);
+        assert_eq!(chunks[0], "今日の東京の天気は朝からよく晴れていて、");
+        assert_eq!(chunks[1], "午後からは少し風が強くなる見込みなので、");
+        assert_eq!(chunks[2], "上着を持って出かけると安心です。");
+        // Short lead-in comma (<8 chars) is skipped in favor of a later comma
+        let lead = "また、午後の会議は予定どおり三時から開始しますので、資料を事前に確認しておいてください。";
+        let chunks2 = split_long_comma(lead, 28);
+        assert_eq!(chunks2.len(), 2);
+        assert!(chunks2[0].starts_with("また、午後の会議"));
     }
 }

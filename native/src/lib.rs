@@ -12,7 +12,7 @@ use chibi_yomi::layer1::layer1;
 use chibi_yomi::model::Model as YomiModel;
 use chibi_yomi::words::Words;
 use jni::objects::{JClass, JObject, JObjectArray, JString, JValue};
-use jni::sys::{jfloat, jint, jlong};
+use jni::sys::{jboolean, jfloat, jint, jlong};
 use jni::JNIEnv;
 use unicode_normalization::UnicodeNormalization;
 
@@ -261,6 +261,15 @@ pub extern "system" fn Java_jp_poi_chibitts_NativeTts_nativeVoices<'local>(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_jp_poi_chibitts_NativeTts_nativeSetThreads(
+    _env: JNIEnv,
+    _class: JClass,
+    threads: jint,
+) {
+    chibi_core::linear::set_threads(threads.max(1) as usize);
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_jp_poi_chibitts_NativeTts_nativeCancel(
     _env: JNIEnv,
     _class: JClass,
@@ -271,6 +280,7 @@ pub extern "system" fn Java_jp_poi_chibitts_NativeTts_nativeCancel(
 }
 
 #[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_jp_poi_chibitts_NativeTts_nativeSynthesize(
     mut env: JNIEnv,
     _class: JClass,
@@ -279,6 +289,7 @@ pub extern "system" fn Java_jp_poi_chibitts_NativeTts_nativeSynthesize(
     speed: jfloat,
     pitch_shift: jfloat,
     pitch_range: jfloat,
+    comma_split: jboolean,
     callback: JObject,
 ) -> jint {
     let Some(engine) = ENGINE.get() else {
@@ -305,35 +316,54 @@ pub extern "system" fn Java_jp_poi_chibitts_NativeTts_nativeSynthesize(
         seed: 42,
     };
 
-    let pause_samples = (engine.tts.config.sample_rate as usize) / 6; // ~167 ms between sentences
-    let pause = vec![0.0f32; pause_samples];
+    let sr = engine.tts.config.sample_rate as usize;
+    let sentence_pause = vec![0.0f32; sr / 6]; // ~167 ms between sentences
+    let comma_pause = vec![0.0f32; sr / 20]; // ~50 ms between comma sub-chunks
+    let use_comma_split = comma_split != 0;
     let mut emitted_any = false;
     let mut had_error = false;
 
     for (idx, part) in parts.iter().enumerate() {
-        if is_cancelled(engine, epoch) {
-            return 1;
-        }
-        let audio = match synth_piece(engine, part, &options, epoch, 0) {
-            Ok(a) => a,
-            Err(_) => {
-                had_error = true;
-                continue;
-            }
+        let sub_parts: Vec<String> = if use_comma_split {
+            frontend::split_long_comma(part, 28)
+        } else {
+            vec![part.clone()]
         };
-        if is_cancelled(engine, epoch) {
-            return 1;
+
+        for (sub_idx, sub) in sub_parts.iter().enumerate() {
+            if is_cancelled(engine, epoch) {
+                return 1;
+            }
+            let audio = match synth_piece(engine, sub, &options, epoch, 0) {
+                Ok(a) => a,
+                Err(_) => {
+                    had_error = true;
+                    continue;
+                }
+            };
+            if is_cancelled(engine, epoch) {
+                return 1;
+            }
+            match emit_pcm16(&mut env, &callback, &audio) {
+                Ok(true) => emitted_any = true,
+                Ok(false) => {}
+                Err(_) => return -3,
+            }
+            if sub_idx + 1 < sub_parts.len() && emitted_any {
+                if is_cancelled(engine, epoch) {
+                    return 1;
+                }
+                if emit_pcm16(&mut env, &callback, &comma_pause).is_err() {
+                    return -3;
+                }
+            }
         }
-        match emit_pcm16(&mut env, &callback, &audio) {
-            Ok(true) => emitted_any = true,
-            Ok(false) => {}
-            Err(_) => return -3,
-        }
+
         if idx + 1 < parts.len() && emitted_any {
             if is_cancelled(engine, epoch) {
                 return 1;
             }
-            if emit_pcm16(&mut env, &callback, &pause).is_err() {
+            if emit_pcm16(&mut env, &callback, &sentence_pause).is_err() {
                 return -3;
             }
         }
