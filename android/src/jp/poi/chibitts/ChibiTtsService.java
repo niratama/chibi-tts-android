@@ -2,6 +2,7 @@ package jp.poi.chibitts;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.content.res.AssetFileDescriptor;
 import android.content.res.AssetManager;
 import android.media.AudioFormat;
 import android.speech.tts.SynthesisCallback;
@@ -12,9 +13,6 @@ import android.speech.tts.Voice;
 import android.util.Log;
 
 import java.io.File;
-import java.io.FileOutputStream;
-import java.io.IOException;
-import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -48,22 +46,20 @@ public class ChibiTtsService extends TextToSpeechService {
             return true;
         }
         try {
-            File modelsDir = new File(getFilesDir(), "models");
-            if (!modelsDir.exists() && !modelsDir.mkdirs()) {
-                Log.e(TAG, "Failed to create models dir");
-                return false;
-            }
-            for (String name : MODEL_FILES) {
-                extractAssetIfNeeded(getAssets(), "models/" + name, new File(modelsDir, name));
-            }
-            int rc = NativeTts.nativeInit(
-                new File(modelsDir, "chibi-yomi-int8.gguf").getAbsolutePath(),
-                new File(modelsDir, "words.tsv").getAbsolutePath(),
-                new File(modelsDir, "chibi-tts-int8.gguf").getAbsolutePath()
-            );
-            if (rc != 0) {
-                Log.e(TAG, "nativeInit failed: rc=" + rc);
-                return false;
+            cleanupLegacyExtractedModels();
+            AssetManager assets = getAssets();
+            try (AssetFileDescriptor yomiAfd = assets.openFd("models/" + MODEL_FILES[0]);
+                 AssetFileDescriptor wordsAfd = assets.openFd("models/" + MODEL_FILES[1]);
+                 AssetFileDescriptor ttsAfd = assets.openFd("models/" + MODEL_FILES[2])) {
+                int rc = NativeTts.nativeInitFromFds(
+                    yomiAfd.getParcelFileDescriptor().getFd(), yomiAfd.getStartOffset(), yomiAfd.getLength(),
+                    wordsAfd.getParcelFileDescriptor().getFd(), wordsAfd.getStartOffset(), wordsAfd.getLength(),
+                    ttsAfd.getParcelFileDescriptor().getFd(), ttsAfd.getStartOffset(), ttsAfd.getLength()
+                );
+                if (rc != 0) {
+                    Log.e(TAG, "nativeInitFromFds failed: rc=" + rc);
+                    return false;
+                }
             }
             String[] voices = NativeTts.nativeVoices();
             if (voices != null && voices.length > 0) {
@@ -81,31 +77,19 @@ public class ChibiTtsService extends TextToSpeechService {
         }
     }
 
-    private static void extractAssetIfNeeded(AssetManager assets, String assetPath, File dst) throws IOException {
-        long assetLen = -1;
-        try (InputStream in = assets.open(assetPath)) {
-            byte[] buf = new byte[65536];
-            long total = 0;
-            int n;
-            while ((n = in.read(buf)) > 0) {
-                total += n;
-            }
-            assetLen = total;
-        }
-        if (dst.isFile() && dst.length() == assetLen) {
-            return;
-        }
-        File tmp = new File(dst.getParentFile(), dst.getName() + ".tmp");
-        try (InputStream in = assets.open(assetPath);
-             FileOutputStream out = new FileOutputStream(tmp)) {
-            byte[] buf = new byte[65536];
-            int n;
-            while ((n = in.read(buf)) > 0) {
-                out.write(buf, 0, n);
+    private void cleanupLegacyExtractedModels() {
+        File legacyDir = new File(getFilesDir(), "models");
+        if (!legacyDir.isDirectory()) return;
+        File[] children = legacyDir.listFiles();
+        if (children != null) {
+            for (File f : children) {
+                if (!f.delete()) {
+                    Log.w(TAG, "Failed to delete legacy file: " + f.getName());
+                }
             }
         }
-        if (!tmp.renameTo(dst)) {
-            throw new IOException("Failed to rename " + tmp + " to " + dst);
+        if (!legacyDir.delete()) {
+            Log.w(TAG, "Failed to delete legacy models dir");
         }
     }
 
@@ -259,6 +243,7 @@ public class ChibiTtsService extends TextToSpeechService {
         );
 
         if (rc < 0) {
+            Log.w(TAG, "nativeSynthesize failed: rc=" + rc + " len=" + text.length());
             callback.error();
         } else {
             callback.done();

@@ -38,6 +38,7 @@ echo "[2/5] Compiling resources (aapt2)..."
   -I "$AJAR" \
   --manifest "$ROOT_DIR/android/AndroidManifest.xml" \
   -A "$BUILD/assets" \
+  -0 .gguf -0 .tsv \
   --java "$BUILD/gen" \
   -o "$BUILD/base.apk" \
   "$BUILD/res.zip"

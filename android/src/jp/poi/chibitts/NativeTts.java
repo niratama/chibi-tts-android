@@ -10,6 +10,11 @@ public final class NativeTts {
     }
 
     public static native int nativeInit(String yomiPath, String wordsPath, String ttsPath);
+    public static native int nativeInitFromFds(
+        int yomiFd, long yomiOffset, long yomiLen,
+        int wordsFd, long wordsOffset, long wordsLen,
+        int ttsFd, long ttsOffset, long ttsLen
+    );
     public static native int nativeSampleRate();
     public static native String[] nativeVoices();
     public static native void nativeCancel();

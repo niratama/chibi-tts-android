@@ -1,6 +1,10 @@
 mod frontend;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::fs::File;
+use std::mem::ManuallyDrop;
+use std::os::unix::fs::FileExt;
+use std::os::unix::io::FromRawFd;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 
 use chibi_tts::model::{Model as TtsModel, Options};
@@ -8,7 +12,7 @@ use chibi_yomi::layer1::layer1;
 use chibi_yomi::model::Model as YomiModel;
 use chibi_yomi::words::Words;
 use jni::objects::{JClass, JObject, JObjectArray, JString, JValue};
-use jni::sys::{jfloat, jint};
+use jni::sys::{jfloat, jint, jlong};
 use jni::JNIEnv;
 use unicode_normalization::UnicodeNormalization;
 
@@ -16,26 +20,42 @@ struct Engine {
     yomi: YomiModel<'static>,
     words: Words,
     tts: TtsModel<'static>,
-    cancel: AtomicBool,
+    cancel_gen: AtomicU64,
 }
 
 static ENGINE: OnceLock<Engine> = OnceLock::new();
 
-fn load_engine(yomi_path: &str, words_path: &str, tts_path: &str) -> Result<&'static Engine, String> {
+fn read_fd_slice(fd: jint, offset: jlong, length: jlong) -> Result<Vec<u8>, String> {
+    if fd < 0 || offset < 0 || length <= 0 {
+        return Err(format!("invalid fd slice: fd={fd} offset={offset} length={length}"));
+    }
+    let len = usize::try_from(length).map_err(|_| "length overflow".to_string())?;
+    let off = u64::try_from(offset).map_err(|_| "offset overflow".to_string())?;
+    let mut buf = vec![0u8; len];
+    // Borrow fd without closing it (owned by Java AssetFileDescriptor).
+    let file = ManuallyDrop::new(unsafe { File::from_raw_fd(fd) });
+    file.read_exact_at(&mut buf, off)
+        .map_err(|e| format!("read_exact_at(fd={fd}, off={off}, len={len}): {e}"))?;
+    Ok(buf)
+}
+
+fn init_engine_from_buffers(
+    yomi_raw: &[u8],
+    words_raw: &[u8],
+    tts_raw: &[u8],
+) -> Result<&'static Engine, String> {
     if let Some(e) = ENGINE.get() {
         return Ok(e);
     }
-    let yomi_raw = std::fs::read(yomi_path).map_err(|e| format!("read yomi: {e}"))?;
-    let yomi_bytes = chibi_core::memory::leak_aligned(&yomi_raw);
+    let yomi_bytes = chibi_core::memory::leak_aligned(yomi_raw);
     let yomi_file = chibi_core::gguf::read(yomi_bytes)?;
     let yomi = YomiModel::new(&yomi_file)?;
 
     let mut words = Words::default();
-    let tsv = std::fs::read_to_string(words_path).map_err(|e| format!("read words: {e}"))?;
-    words.load(&tsv)?;
+    let tsv = std::str::from_utf8(words_raw).map_err(|e| format!("words utf8: {e}"))?;
+    words.load(tsv)?;
 
-    let tts_raw = std::fs::read(tts_path).map_err(|e| format!("read tts: {e}"))?;
-    let tts_bytes = chibi_core::memory::leak_aligned(&tts_raw);
+    let tts_bytes = chibi_core::memory::leak_aligned(tts_raw);
     let tts_file = chibi_core::gguf::read(tts_bytes)?;
     let tts = TtsModel::new(&tts_file)?;
 
@@ -43,18 +63,34 @@ fn load_engine(yomi_path: &str, words_path: &str, tts_path: &str) -> Result<&'st
         yomi,
         words,
         tts,
-        cancel: AtomicBool::new(false),
+        cancel_gen: AtomicU64::new(0),
     });
     Ok(ENGINE.get().expect("engine initialized"))
+}
+
+fn load_engine(yomi_path: &str, words_path: &str, tts_path: &str) -> Result<&'static Engine, String> {
+    if let Some(e) = ENGINE.get() {
+        return Ok(e);
+    }
+    let yomi_raw = std::fs::read(yomi_path).map_err(|e| format!("read yomi: {e}"))?;
+    let words_raw = std::fs::read(words_path).map_err(|e| format!("read words: {e}"))?;
+    let tts_raw = std::fs::read(tts_path).map_err(|e| format!("read tts: {e}"))?;
+    init_engine_from_buffers(&yomi_raw, &words_raw, &tts_raw)
+}
+
+#[inline]
+fn is_cancelled(engine: &Engine, epoch: u64) -> bool {
+    engine.cancel_gen.load(Ordering::SeqCst) != epoch
 }
 
 fn synth_piece(
     engine: &Engine,
     piece: &str,
     options: &Options,
+    epoch: u64,
     depth: usize,
 ) -> Result<Vec<f32>, String> {
-    if engine.cancel.load(Ordering::Relaxed) {
+    if is_cancelled(engine, epoch) {
         return Ok(Vec::new());
     }
     let text = engine.words.substitute(&frontend::finished(piece));
@@ -67,17 +103,17 @@ fn synth_piece(
             }
             let mut out = Vec::new();
             for s in sub {
-                if engine.cancel.load(Ordering::Relaxed) {
+                if is_cancelled(engine, epoch) {
                     return Ok(Vec::new());
                 }
-                out.extend_from_slice(&synth_piece(engine, &s, options, depth + 1)?);
+                out.extend_from_slice(&synth_piece(engine, &s, options, epoch, depth + 1)?);
             }
             return Ok(out);
         }
         Err(e) => return Err(e),
     };
 
-    if engine.cancel.load(Ordering::Relaxed) {
+    if is_cancelled(engine, epoch) {
         return Ok(Vec::new());
     }
 
@@ -96,16 +132,16 @@ fn synth_piece(
         if !sub.is_empty() {
             let mut out = Vec::new();
             for s in sub {
-                if engine.cancel.load(Ordering::Relaxed) {
+                if is_cancelled(engine, epoch) {
                     return Ok(Vec::new());
                 }
-                out.extend_from_slice(&synth_piece(engine, &s, options, depth + 1)?);
+                out.extend_from_slice(&synth_piece(engine, &s, options, epoch, depth + 1)?);
             }
             return Ok(out);
         }
     }
 
-    if engine.cancel.load(Ordering::Relaxed) {
+    if is_cancelled(engine, epoch) {
         return Ok(Vec::new());
     }
 
@@ -113,9 +149,9 @@ fn synth_piece(
     Ok(out.audio)
 }
 
-fn emit_pcm16(env: &mut JNIEnv, callback: &JObject, samples: &[f32]) -> Result<(), String> {
+fn emit_pcm16(env: &mut JNIEnv, callback: &JObject, samples: &[f32]) -> Result<bool, String> {
     if samples.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     let mut pcm = Vec::with_capacity(samples.len() * 2);
     for &s in samples {
@@ -129,7 +165,7 @@ fn emit_pcm16(env: &mut JNIEnv, callback: &JObject, samples: &[f32]) -> Result<(
     env.call_method(callback, "onAudioChunk", "([B)V", &[JValue::Object(&obj)])
         .map_err(|e| format!("onAudioChunk: {e}"))?;
     let _ = env.delete_local_ref(obj);
-    Ok(())
+    Ok(true)
 }
 
 #[unsafe(no_mangle)]
@@ -149,7 +185,44 @@ pub extern "system" fn Java_jp_poi_chibitts_NativeTts_nativeInit(
     let Ok(tp) = env.get_string(&tts_path) else {
         return -3;
     };
-    match load_engine(yp.to_str().unwrap_or(""), wp.to_str().unwrap_or(""), tp.to_str().unwrap_or("")) {
+    match load_engine(
+        yp.to_str().unwrap_or(""),
+        wp.to_str().unwrap_or(""),
+        tp.to_str().unwrap_or(""),
+    ) {
+        Ok(_) => 0,
+        Err(_) => -4,
+    }
+}
+
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_jp_poi_chibitts_NativeTts_nativeInitFromFds(
+    _env: JNIEnv,
+    _class: JClass,
+    yomi_fd: jint,
+    yomi_offset: jlong,
+    yomi_len: jlong,
+    words_fd: jint,
+    words_offset: jlong,
+    words_len: jlong,
+    tts_fd: jint,
+    tts_offset: jlong,
+    tts_len: jlong,
+) -> jint {
+    if ENGINE.get().is_some() {
+        return 0;
+    }
+    let Ok(yomi_raw) = read_fd_slice(yomi_fd, yomi_offset, yomi_len) else {
+        return -1;
+    };
+    let Ok(words_raw) = read_fd_slice(words_fd, words_offset, words_len) else {
+        return -2;
+    };
+    let Ok(tts_raw) = read_fd_slice(tts_fd, tts_offset, tts_len) else {
+        return -3;
+    };
+    match init_engine_from_buffers(&yomi_raw, &words_raw, &tts_raw) {
         Ok(_) => 0,
         Err(_) => -4,
     }
@@ -193,7 +266,7 @@ pub extern "system" fn Java_jp_poi_chibitts_NativeTts_nativeCancel(
     _class: JClass,
 ) {
     if let Some(e) = ENGINE.get() {
-        e.cancel.store(true, Ordering::Relaxed);
+        e.cancel_gen.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -211,7 +284,7 @@ pub extern "system" fn Java_jp_poi_chibitts_NativeTts_nativeSynthesize(
     let Some(engine) = ENGINE.get() else {
         return -1;
     };
-    engine.cancel.store(false, Ordering::Relaxed);
+    let epoch = engine.cancel_gen.load(Ordering::SeqCst);
 
     let Ok(jtext) = env.get_string(&text) else {
         return -2;
@@ -234,29 +307,43 @@ pub extern "system" fn Java_jp_poi_chibitts_NativeTts_nativeSynthesize(
 
     let pause_samples = (engine.tts.config.sample_rate as usize) / 6; // ~167 ms between sentences
     let pause = vec![0.0f32; pause_samples];
+    let mut emitted_any = false;
+    let mut had_error = false;
 
     for (idx, part) in parts.iter().enumerate() {
-        if engine.cancel.load(Ordering::Relaxed) {
+        if is_cancelled(engine, epoch) {
             return 1;
         }
-        let audio = match synth_piece(engine, part, &options, 0) {
+        let audio = match synth_piece(engine, part, &options, epoch, 0) {
             Ok(a) => a,
-            Err(_) => continue,
+            Err(_) => {
+                had_error = true;
+                continue;
+            }
         };
-        if engine.cancel.load(Ordering::Relaxed) {
+        if is_cancelled(engine, epoch) {
             return 1;
         }
-        if emit_pcm16(&mut env, &callback, &audio).is_err() {
-            return -3;
+        match emit_pcm16(&mut env, &callback, &audio) {
+            Ok(true) => emitted_any = true,
+            Ok(false) => {}
+            Err(_) => return -3,
         }
-        if idx + 1 < parts.len() {
-            if engine.cancel.load(Ordering::Relaxed) {
+        if idx + 1 < parts.len() && emitted_any {
+            if is_cancelled(engine, epoch) {
                 return 1;
             }
             if emit_pcm16(&mut env, &callback, &pause).is_err() {
                 return -3;
             }
         }
+    }
+
+    if !emitted_any && had_error {
+        return -4;
+    }
+    if !emitted_any {
+        return -5;
     }
     0
 }

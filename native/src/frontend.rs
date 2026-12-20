@@ -282,3 +282,96 @@ pub fn shorter(text: &str) -> Vec<String> {
         chars[half..].iter().collect(),
     ]
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_symbols() -> Vec<String> {
+        [
+            "<pad>", "<bos>", "<eos>", "<sp>", "<unk>", "_", "?", "!", "a", "i", "u", "e", "o",
+            "A", "I", "U", "E", "O", "N", "cl", "k", "s", "t", "h", "p", "f", "sh", "ch", "ts",
+            "m", "n", "r", "d", "g", "z", "b", "w", "y",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect()
+    }
+
+    #[test]
+    fn sentences_splits_japanese_and_keeps_decimals_and_brackets() {
+        assert_eq!(
+            sentences("今日は晴れ。気温は22.5度です！"),
+            vec!["今日は晴れ。", "気温は22.5度です！"]
+        );
+        assert_eq!(
+            sentences("「行こう！」と言った。"),
+            vec!["「行こう！」と言った。"]
+        );
+        assert_eq!(
+            sentences("１．５キロ歩いた。\n疲れた…"),
+            vec!["１．５キロ歩いた。", "疲れた…"]
+        );
+        assert_eq!(sentences("そう！？本当？"), vec!["そう！？", "本当？"]);
+        assert!(sentences("...！？").is_empty());
+    }
+
+    #[test]
+    fn finished_adds_period_only_when_missing() {
+        assert_eq!(finished("こんにちは"), "こんにちは。");
+        assert_eq!(finished("こんにちは。"), "こんにちは。");
+        assert_eq!(finished("本当？"), "本当？");
+        assert_eq!(finished("「行こう！」"), "「行こう！」");
+        assert_eq!(finished("「行こう」"), "「行こう」。");
+    }
+
+    #[test]
+    fn shorter_prefers_commas_then_halves() {
+        assert_eq!(
+            shorter("気温は22度、湿度は45%です"),
+            vec!["気温は22度、", "湿度は45%です"]
+        );
+        assert_eq!(shorter("あいうえお"), vec!["あいう", "えお"]);
+        assert!(shorter("あ").is_empty());
+    }
+
+    #[test]
+    fn devoice_and_from_layer1_rules() {
+        let model_syms = test_symbols();
+        // "desu" at utterance end -> 'u' after 's' devoices to 'U'
+        let layer: Vec<String> = ["<bos>", "d", "e", "s", "u", "<eos>"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let pitch = vec![0, 1, 1, 2, 2, 0];
+        let (ids, stress) = from_layer1(&layer, &pitch, &model_syms, 4).unwrap();
+        let out_syms: Vec<&str> = ids.iter().map(|&i| model_syms[i].as_str()).collect();
+        assert_eq!(out_syms, vec!["<bos>", "d", "e", "s", "U", "<eos>"]);
+        assert_eq!(stress, vec![0, 1, 1, 2, 2, 0]);
+
+        // "kita" -> 'i' between 'k' and 't' devoices to 'I' when not FALL
+        let layer2: Vec<String> = ["<bos>", "k", "i", "t", "a", "<eos>"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let pitch_no_fall = vec![0, 1, 1, 2, 2, 0];
+        let (ids2, _) = from_layer1(&layer2, &pitch_no_fall, &model_syms, 4).unwrap();
+        let out2: Vec<&str> = ids2.iter().map(|&i| model_syms[i].as_str()).collect();
+        assert_eq!(out2, vec!["<bos>", "k", "I", "t", "a", "<eos>"]);
+
+        // Same "kita" with FALL on "ki" -> must NOT devoice
+        let pitch_fall = vec![0, 3, 3, 1, 1, 0];
+        let (ids3, stress3) = from_layer1(&layer2, &pitch_fall, &model_syms, 3).unwrap();
+        let out3: Vec<&str> = ids3.iter().map(|&i| model_syms[i].as_str()).collect();
+        assert_eq!(out3, vec!["<bos>", "k", "i", "t", "a", "<eos>"]);
+        // pitch_values=3 maps FALL(3) -> HIGH(2)
+        assert_eq!(stress3, vec![0, 2, 2, 1, 1, 0]);
+
+        // Punctuation-only layer returns None
+        let empty_layer: Vec<String> = ["<bos>", "_", "<eos>"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        assert!(from_layer1(&empty_layer, &[0, 0, 0], &model_syms, 4).is_none());
+    }
+}
