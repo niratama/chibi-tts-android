@@ -124,14 +124,14 @@ public class SettingsActivity extends Activity {
 
     private void refreshModeLabel() {
         SharedPreferences prefs = getSharedPreferences(ChibiTtsService.PREFS_NAME, Context.MODE_PRIVATE);
-        String mode = prefs.getString(ChibiTtsService.KEY_PERF_MODE, ChibiTtsService.MODE_1T);
+        String mode = prefs.getString(ChibiTtsService.KEY_PERF_MODE, ChibiTtsService.MODE_4T_COMMA);
         String label;
         if (ChibiTtsService.MODE_4T.equals(mode)) {
             label = "B: 4スレッド (句点のみ)";
-        } else if (ChibiTtsService.MODE_4T_COMMA.equals(mode)) {
-            label = "C: 4スレッド＋長文読点分割";
+        } else if (ChibiTtsService.MODE_1T.equals(mode)) {
+            label = "A: 1スレッド (句点のみ)";
         } else {
-            label = "A: 1スレッド (現状)";
+            label = "C: 4スレッド＋長文読点分割";
         }
         modeView.setText("モード: " + label);
     }

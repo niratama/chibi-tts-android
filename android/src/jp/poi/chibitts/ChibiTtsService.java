@@ -218,7 +218,7 @@ public class ChibiTtsService extends TextToSpeechService {
         }
 
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        String mode = prefs.getString(KEY_PERF_MODE, MODE_1T);
+        String mode = prefs.getString(KEY_PERF_MODE, MODE_4T_COMMA);
         int threads = MODE_1T.equals(mode) ? 1 : 4;
         boolean commaSplit = MODE_4T_COMMA.equals(mode);
         NativeTts.nativeSetThreads(threads);
