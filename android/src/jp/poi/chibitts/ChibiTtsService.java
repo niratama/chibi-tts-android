@@ -12,7 +12,11 @@ import android.speech.tts.TextToSpeechService;
 import android.speech.tts.Voice;
 import android.util.Log;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -23,10 +27,20 @@ public class ChibiTtsService extends TextToSpeechService {
     public static final String PREFS_NAME = "chibi_tts_prefs";
     public static final String KEY_DEFAULT_VOICE = "default_voice";
     public static final String KEY_PERF_MODE = "perf_mode";
+    public static final String KEY_PITCH_RANGE = "pitch_range";
+    public static final String KEY_SENTENCE_PAUSE_MS = "sentence_pause_ms";
+    public static final String KEY_COMMA_PAUSE_MS = "comma_pause_ms";
+    public static final String KEY_GAIN = "gain";
     public static final String MODE_1T = "1t";
     public static final String MODE_4T = "4t";
     public static final String MODE_4T_COMMA = "4t_comma";
     public static final String VOICE_PREFIX = "ja-jp-chibi-";
+    public static final String CUSTOM_DICT_FILE = "custom_words.tsv";
+
+    public static final float DEFAULT_PITCH_RANGE = 1.0f;
+    public static final int DEFAULT_SENTENCE_PAUSE_MS = 167;
+    public static final int DEFAULT_COMMA_PAUSE_MS = 50;
+    public static final float DEFAULT_GAIN = 1.0f;
 
     private static final String[] MODEL_FILES = {
         "chibi-yomi-int8.gguf",
@@ -35,6 +49,7 @@ public class ChibiTtsService extends TextToSpeechService {
     };
 
     private volatile boolean initialized = false;
+    private volatile long loadedCustomDictMtime = -1L;
     private volatile String currentVoice = VOICE_PREFIX + "mio";
     private String[] nativeVoices = new String[] { "yamato", "mio" };
     private int sampleRate = 24000;
@@ -73,11 +88,44 @@ public class ChibiTtsService extends TextToSpeechService {
             SharedPreferences prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
             currentVoice = prefs.getString(KEY_DEFAULT_VOICE, VOICE_PREFIX + "mio");
             initialized = true;
+            reloadCustomDictIfChanged();
             Log.i(TAG, "Initialized chibi-tts: sr=" + sampleRate + " voices=" + nativeVoices.length);
             return true;
         } catch (Throwable t) {
             Log.e(TAG, "Init error", t);
             return false;
+        }
+    }
+
+    private void reloadCustomDictIfChanged() {
+        File dictFile = new File(getFilesDir(), CUSTOM_DICT_FILE);
+        long mtime = dictFile.isFile() ? dictFile.lastModified() : 0L;
+        if (mtime == loadedCustomDictMtime) {
+            return;
+        }
+        String content = "";
+        if (dictFile.isFile()) {
+            try {
+                content = readUtf8File(dictFile);
+            } catch (IOException e) {
+                Log.w(TAG, "Failed to read custom dict", e);
+                return;
+            }
+        }
+        int count = NativeTts.nativeSetCustomDict(content);
+        loadedCustomDictMtime = mtime;
+        Log.i(TAG, "Loaded custom dict: entries=" + count);
+    }
+
+    public static String readUtf8File(File file) throws IOException {
+        try (FileInputStream in = new FileInputStream(file);
+             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                out.write(buf, 0, n);
+            }
+            return out.toString(StandardCharsets.UTF_8.name());
         }
     }
 
@@ -217,10 +265,15 @@ public class ChibiTtsService extends TextToSpeechService {
             return;
         }
 
+        reloadCustomDictIfChanged();
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         String mode = prefs.getString(KEY_PERF_MODE, MODE_4T_COMMA);
         int threads = MODE_1T.equals(mode) ? 1 : 4;
         boolean commaSplit = MODE_4T_COMMA.equals(mode);
+        float pitchRange = prefs.getFloat(KEY_PITCH_RANGE, DEFAULT_PITCH_RANGE);
+        int sentencePauseMs = prefs.getInt(KEY_SENTENCE_PAUSE_MS, DEFAULT_SENTENCE_PAUSE_MS);
+        int commaPauseMs = prefs.getInt(KEY_COMMA_PAUSE_MS, DEFAULT_COMMA_PAUSE_MS);
+        float gain = prefs.getFloat(KEY_GAIN, DEFAULT_GAIN);
         NativeTts.nativeSetThreads(threads);
 
         int voiceIdx = resolveVoiceIndex(request.getVoiceName());
@@ -240,8 +293,11 @@ public class ChibiTtsService extends TextToSpeechService {
             voiceIdx,
             speed,
             pitchShift,
-            1.0f,
+            pitchRange,
             commaSplit,
+            sentencePauseMs,
+            commaPauseMs,
+            gain,
             pcm -> {
                 if (firstChunkMs[0] < 0) {
                     firstChunkMs[0] = (System.nanoTime() - startNs) / 1_000_000L;

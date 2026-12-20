@@ -313,6 +313,82 @@ pub fn split_long_comma(text: &str, threshold: usize) -> Vec<String> {
     vec![text.to_string()]
 }
 
+/// User-defined pronunciation dictionary (longest-match replacement before chibi-yomi).
+/// Supports Japanese proper nouns, short abbreviations (e.g. PTT, BLE), and English words.
+#[derive(Default)]
+pub struct CustomDict {
+    entries: Vec<(String, String, bool)>, // (key, reading, ascii_only)
+}
+
+impl CustomDict {
+    /// Parse lines of `word<TAB>reading` (blank lines and `#` comments ignored).
+    pub fn from_tsv(tsv: &str) -> Self {
+        let mut map: HashMap<String, String> = HashMap::new();
+        for raw_line in tsv.lines() {
+            let line = raw_line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let pair = line.split_once('\t').or_else(|| line.split_once(','));
+            if let Some((k, v)) = pair {
+                let k = k.trim();
+                let v = v.trim();
+                if !k.is_empty() && !v.is_empty() {
+                    map.insert(k.to_string(), v.to_string());
+                }
+            }
+        }
+        let mut entries: Vec<(String, String, bool)> = map
+            .into_iter()
+            .map(|(k, v)| {
+                let ascii_only = k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+                (k, v, ascii_only)
+            })
+            .collect();
+        // Longest key first so phrases/compounds win over substrings.
+        entries.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
+        Self { entries }
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn apply(&self, text: &str) -> String {
+        if self.entries.is_empty() || text.is_empty() {
+            return text.to_string();
+        }
+        let mut out = String::with_capacity(text.len());
+        let bytes = text.as_bytes();
+        let mut i = 0;
+        while i < text.len() {
+            let mut matched = false;
+            for (key, reading, ascii_only) in &self.entries {
+                if text[i..].starts_with(key.as_str()) {
+                    if *ascii_only {
+                        let prev_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+                        let end = i + key.len();
+                        let next_ok = end == text.len() || !bytes[end].is_ascii_alphanumeric();
+                        if !prev_ok || !next_ok {
+                            continue;
+                        }
+                    }
+                    out.push_str(reading);
+                    i += key.len();
+                    matched = true;
+                    break;
+                }
+            }
+            if !matched {
+                let ch = text[i..].chars().next().unwrap();
+                out.push(ch);
+                i += ch.len_utf8();
+            }
+        }
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -424,5 +500,24 @@ mod tests {
         let chunks2 = split_long_comma(lead, 28);
         assert_eq!(chunks2.len(), 2);
         assert!(chunks2[0].starts_with("また、午後の会議"));
+    }
+
+    #[test]
+    fn custom_dict_replaces_kanji_abbrevs_and_respects_ascii_boundaries() {
+        let dict = CustomDict::from_tsv(
+            "# comment\n\
+             PTT\tピーティーティー\n\
+             REON POCKET\tレオンポケット\n\
+             REON\tレオン\n\
+             小早川\tコバヤカワ\n\
+             Muse,ミューズ\n",
+        );
+        assert_eq!(dict.len(), 5);
+        assert_eq!(
+            dict.apply("小早川さんのREON POCKETとPTTボタン"),
+            "コバヤカワさんのレオンポケットとピーティーティーボタン"
+        );
+        // ASCII word boundary: "Muse" inside "Museum" must not be replaced
+        assert_eq!(dict.apply("MuseとMuseum"), "ミューズとMuseum");
     }
 }

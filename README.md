@@ -50,12 +50,18 @@ Unihertz 端末の **アプリブロッカー** が有効なままだと、バ�
 * **話速**: Android `TextToSpeech` の `SpeechRate`（`100`＝`1.0×` → `Options.speed`、`0.25〜4.0`）
 * **声の高さ**: Android `TextToSpeech` の `Pitch`（`100`＝`1.0×` → `Options.pitch_shift = ln(pitch / 100)`）
 
-### コード・モデル側で調整できるもの
-* **量子化（`int8` / `int4`）**: 既定は `int8`（APK 約 17 MB）。容量を優先したい場合は `fetch-models.sh` / `build.sh` / `ChibiTtsService.java` を `int4` に戻すことで APK 約 11 MB に縮小可能
-* **抑揚の幅（`pitch_range`）**: `ChibiTtsService.java` の `nativeSynthesize` 呼び出し（現在は `1.0f` 固定、`0.0〜3.0` で調整可能）
-* **文間の無音（間）の長さ**: `native/src/lib.rs` の `pause_samples`（現在は `sample_rate / 6` ≒ 167 ms）
-* **固有名詞・英単語の読み**: `models/words.tsv` への追記、または `chibi_yomi::words::Words::add(word, reading)` による登録
-* **音量ゲイン**: 小型スピーカー向けに音圧を上げたい場合、`native/src/lib.rs` の `emit_pcm16` でゲイン／ソフトリミッタを追加可能
+### `chibi-tts` アプリの設定画面から変えられるもの（即時反映）
+* **動作モード**: `A: 1スレッド` / `B: 4スレッド` / `C: 4スレッド＋長文読点分割`（既定 C）
+* **抑揚の幅（`pitch_range`）**: `0.70` / `0.85` / `1.00`（既定）/ `1.15` / `1.30`
+* **文間ポーズ**: `80` / `120` / `167`（既定）/ `250` / `350` ms
+* **読点ポーズ**: `0` / `30` / `50`（既定）/ `80` / `120` ms
+* **音量ゲイン**: `0.80x` / `1.00x`（既定）/ `1.25x` / `1.50x` / `1.80x`（`1.0x` 超は `tanh` ソフトリミッタ付き）
+* **固有名詞・略語のカスタム辞書**（キーボード入力不要）:
+  * 1 行 1 語、`単語<TAB>読み`（または `単語,読み`、`#` コメント可）の UTF-8 テキストを用意し、設定画面の **「辞書TSVをファイルから取込」**（SAF ファイルピッカー）または **「辞書をクリップボードから取込」** で読み込みます。
+  * 漢字の固有名詞・2〜3 文字の英字略語（`PTT`, `BLE` 等）・英単語に対応（最長一致、英字のみキーは語境界チェック付き）。
+
+### ビルド時に変えられるもの
+* **量子化（`int8` / `int4`）**: 既定は `int8`（APK 約 17 MB）。容量を優先したい場合は `fetch-models.sh` / `build.sh` / `ChibiTtsService.java` を `int4` に変更することで APK 約 11 MB に縮小可能
 
 ## ベンチマーク（初代 Unihertz Atom 実測）
 

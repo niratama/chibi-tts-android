@@ -5,7 +5,7 @@ use std::mem::ManuallyDrop;
 use std::os::unix::fs::FileExt;
 use std::os::unix::io::FromRawFd;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::OnceLock;
+use std::sync::{OnceLock, RwLock};
 
 use chibi_tts::model::{Model as TtsModel, Options};
 use chibi_yomi::layer1::layer1;
@@ -20,6 +20,7 @@ struct Engine {
     yomi: YomiModel<'static>,
     words: Words,
     tts: TtsModel<'static>,
+    custom_dict: RwLock<frontend::CustomDict>,
     cancel_gen: AtomicU64,
 }
 
@@ -63,6 +64,7 @@ fn init_engine_from_buffers(
         yomi,
         words,
         tts,
+        custom_dict: RwLock::new(frontend::CustomDict::default()),
         cancel_gen: AtomicU64::new(0),
     });
     Ok(ENGINE.get().expect("engine initialized"))
@@ -149,13 +151,20 @@ fn synth_piece(
     Ok(out.audio)
 }
 
-fn emit_pcm16(env: &mut JNIEnv, callback: &JObject, samples: &[f32]) -> Result<bool, String> {
+fn emit_pcm16(env: &mut JNIEnv, callback: &JObject, samples: &[f32], gain: f32) -> Result<bool, String> {
     if samples.is_empty() {
         return Ok(false);
     }
+    let use_soft_limit = gain > 1.001;
     let mut pcm = Vec::with_capacity(samples.len() * 2);
     for &s in samples {
-        let v = (s.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+        let scaled = s * gain;
+        let out = if use_soft_limit {
+            scaled.tanh()
+        } else {
+            scaled.clamp(-1.0, 1.0)
+        };
+        let v = (out.clamp(-1.0, 1.0) * 32767.0).round() as i16;
         pcm.extend_from_slice(&v.to_le_bytes());
     }
     let arr = env
@@ -270,6 +279,26 @@ pub extern "system" fn Java_jp_poi_chibitts_NativeTts_nativeSetThreads(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_jp_poi_chibitts_NativeTts_nativeSetCustomDict(
+    mut env: JNIEnv,
+    _class: JClass,
+    tsv: JString,
+) -> jint {
+    let Some(engine) = ENGINE.get() else {
+        return -1;
+    };
+    let Ok(jtsv) = env.get_string(&tsv) else {
+        return -2;
+    };
+    let dict = frontend::CustomDict::from_tsv(jtsv.to_str().unwrap_or(""));
+    let count = dict.len() as jint;
+    if let Ok(mut guard) = engine.custom_dict.write() {
+        *guard = dict;
+    }
+    count
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_jp_poi_chibitts_NativeTts_nativeCancel(
     _env: JNIEnv,
     _class: JClass,
@@ -290,6 +319,9 @@ pub extern "system" fn Java_jp_poi_chibitts_NativeTts_nativeSynthesize(
     pitch_shift: jfloat,
     pitch_range: jfloat,
     comma_split: jboolean,
+    sentence_pause_ms: jint,
+    comma_pause_ms: jint,
+    gain: jfloat,
     callback: JObject,
 ) -> jint {
     let Some(engine) = ENGINE.get() else {
@@ -302,7 +334,11 @@ pub extern "system" fn Java_jp_poi_chibitts_NativeTts_nativeSynthesize(
     };
     let raw = jtext.to_str().unwrap_or("");
     let normalized: String = raw.nfkc().collect();
-    let parts = frontend::sentences(&normalized);
+    let replaced = match engine.custom_dict.read() {
+        Ok(dict) => dict.apply(&normalized),
+        Err(_) => normalized,
+    };
+    let parts = frontend::sentences(&replaced);
     if parts.is_empty() {
         return 0;
     }
@@ -317,8 +353,9 @@ pub extern "system" fn Java_jp_poi_chibitts_NativeTts_nativeSynthesize(
     };
 
     let sr = engine.tts.config.sample_rate as usize;
-    let sentence_pause = vec![0.0f32; sr / 6]; // ~167 ms between sentences
-    let comma_pause = vec![0.0f32; sr / 20]; // ~50 ms between comma sub-chunks
+    let sentence_pause = vec![0.0f32; sr * (sentence_pause_ms.clamp(0, 1000) as usize) / 1000];
+    let comma_pause = vec![0.0f32; sr * (comma_pause_ms.clamp(0, 500) as usize) / 1000];
+    let gain = gain.clamp(0.2, 3.0);
     let use_comma_split = comma_split != 0;
     let mut emitted_any = false;
     let mut had_error = false;
@@ -344,26 +381,26 @@ pub extern "system" fn Java_jp_poi_chibitts_NativeTts_nativeSynthesize(
             if is_cancelled(engine, epoch) {
                 return 1;
             }
-            match emit_pcm16(&mut env, &callback, &audio) {
+            match emit_pcm16(&mut env, &callback, &audio, gain) {
                 Ok(true) => emitted_any = true,
                 Ok(false) => {}
                 Err(_) => return -3,
             }
-            if sub_idx + 1 < sub_parts.len() && emitted_any {
+            if sub_idx + 1 < sub_parts.len() && emitted_any && !comma_pause.is_empty() {
                 if is_cancelled(engine, epoch) {
                     return 1;
                 }
-                if emit_pcm16(&mut env, &callback, &comma_pause).is_err() {
+                if emit_pcm16(&mut env, &callback, &comma_pause, 1.0).is_err() {
                     return -3;
                 }
             }
         }
 
-        if idx + 1 < parts.len() && emitted_any {
+        if idx + 1 < parts.len() && emitted_any && !sentence_pause.is_empty() {
             if is_cancelled(engine, epoch) {
                 return 1;
             }
-            if emit_pcm16(&mut env, &callback, &sentence_pause).is_err() {
+            if emit_pcm16(&mut env, &callback, &sentence_pause, 1.0).is_err() {
                 return -3;
             }
         }
