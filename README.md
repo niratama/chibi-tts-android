@@ -10,6 +10,12 @@ Android の標準 `TextToSpeechService` として動作する、完全オフラ�
 * **2 話者・24 kHz**: `ja-jp-chibi-mio` / `ja-jp-chibi-yamato`、Android 標準の速度・ピッチ調整・途中停止（`onStop`）に対応
 * **ライセンス**: コード・モデル重み・辞書すべて **Apache License 2.0**（詳細は `LICENSE` / `NOTICE`）
 
+## 対応デバイス
+* **想定動作環境**: Android 9（API 28）以降・64-bit ARM（`arm64-v8a`）端末
+  * ネイティブコードは ARMv8.0-A 標準 NEON（`vfmaq_f32`）のみでビルドしているため、Cortex-A53 以降の一般的な ARM64 Android 端末全般で動作する構成です。
+  * 32-bit のみ（`armeabi-v7a`）の端末および x86_64 エミュレータは非対応です。
+* **動作検証済み**: **初代 Unihertz Atom（Android 9 / MediaTek Helio P23 / Cortex-A53 ×8）のみ**。他の Android 端末での実機検証は未実施です。
+
 ## ビルドとインストール
 必要なツール:
 * Rust（`aarch64-linux-android` ターゲット）
