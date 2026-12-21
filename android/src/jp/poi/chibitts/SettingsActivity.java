@@ -120,9 +120,15 @@ public class SettingsActivity extends Activity {
     private void updateActionBar() {
         ActionBar ab = getActionBar();
         if (ab == null) return;
-        boolean inSub = getFragmentManager().getBackStackEntryCount() > 0;
+        int count = getFragmentManager().getBackStackEntryCount();
+        boolean inSub = count > 0;
         ab.setDisplayHomeAsUpEnabled(inSub);
-        ab.setTitle(inSub ? "デバッグ" : getString(R.string.app_name));
+        if (!inSub) {
+            ab.setTitle(getString(R.string.app_name));
+        } else {
+            String tag = getFragmentManager().getBackStackEntryAt(count - 1).getName();
+            ab.setTitle("models".equals(tag) ? "追加済みモデル" : "デバッグ");
+        }
     }
 
     @Override
@@ -144,6 +150,8 @@ public class SettingsActivity extends Activity {
             android.app.Fragment f = getFragmentManager().findFragmentById(android.R.id.content);
             if (f instanceof DebugPrefsFragment) {
                 ((DebugPrefsFragment) f).refresh();
+            } else if (f instanceof ModelsPrefsFragment) {
+                ((ModelsPrefsFragment) f).refresh();
             } else if (f instanceof MainPrefsFragment) {
                 ((MainPrefsFragment) f).refresh();
             }
@@ -159,6 +167,14 @@ public class SettingsActivity extends Activity {
             .beginTransaction()
             .replace(android.R.id.content, new DebugPrefsFragment())
             .addToBackStack("debug")
+            .commit();
+    }
+
+    void openModelsScreen() {
+        getFragmentManager()
+            .beginTransaction()
+            .replace(android.R.id.content, new ModelsPrefsFragment())
+            .addToBackStack("models")
             .commit();
     }
 
@@ -259,34 +275,7 @@ public class SettingsActivity extends Activity {
         saveCustomDict(text);
     }
 
-    void showManageModelsDialog() {
-        List<VoiceCatalog.ModelInfo> models = VoiceCatalog.listExternalModels(this);
-        if (models.isEmpty()) {
-            Toast.makeText(this, "追加済みの外部モデルはありません", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        String[] builtin = new String[] { "yamato", "mio" };
-        String[] labels = new String[models.size()];
-        for (int i = 0; i < models.size(); i++) {
-            VoiceCatalog.ModelInfo mi = models.get(i);
-            double mb = mi.file.length() / (1024.0 * 1024.0);
-            Set<String> enabled = VoiceCatalog.getEnabledVoices(this, mi.file.getName(), mi.voices, builtin);
-            List<String> enabledOrdered = new java.util.ArrayList<>();
-            for (String v : mi.voices) {
-                if (enabled.contains(v)) enabledOrdered.add(v);
-            }
-            String enabledText = enabledOrdered.isEmpty() ? "(なし)" : String.join(", ", enabledOrdered);
-            labels[i] = String.format(Locale.US, "%s (%.1f MB)\n有効: %s (%d/%d)",
-                mi.file.getName(), mb, enabledText, enabledOrdered.size(), mi.voices.length);
-        }
-        new AlertDialog.Builder(this)
-            .setTitle("追加済みモデル (タップで話者選択/削除)")
-            .setItems(labels, (d, which) -> showModelVoicesDialog(models.get(which), builtin))
-            .setNegativeButton("閉じる", null)
-            .show();
-    }
-
-    private void showModelVoicesDialog(VoiceCatalog.ModelInfo target, String[] builtin) {
+    void showModelVoicesDialog(VoiceCatalog.ModelInfo target, String[] builtin) {
         String fname = target.file.getName();
         Set<String> current = VoiceCatalog.getEnabledVoices(this, fname, target.voices, builtin);
         boolean[] checked = new boolean[target.voices.length];
@@ -544,7 +533,7 @@ public class SettingsActivity extends Activity {
             pManageModels = new Preference(act);
             pManageModels.setTitle("追加済みモデルの管理");
             pManageModels.setOnPreferenceClickListener(p -> {
-                act.showManageModelsDialog();
+                act.openModelsScreen();
                 return true;
             });
             catModels.addPreference(pManageModels);
@@ -740,6 +729,75 @@ public class SettingsActivity extends Activity {
             String mode = p.getString(ChibiTtsService.KEY_PERF_MODE, ChibiTtsService.MODE_4T_COMMA);
             int modeIdx = findModeIndex(mode);
             pDebug.setSummary(MODE_LABELS[modeIdx]);
+        }
+    }
+
+    public static class ModelsPrefsFragment extends PreferenceFragment {
+        @Override
+        public void onCreate(Bundle savedInstanceState) {
+            super.onCreate(savedInstanceState);
+            refresh();
+        }
+
+        @Override
+        public void onResume() {
+            super.onResume();
+            refresh();
+        }
+
+        void refresh() {
+            SettingsActivity act = (SettingsActivity) getActivity();
+            if (act == null) return;
+            PreferenceScreen root = getPreferenceManager().createPreferenceScreen(act);
+
+            PreferenceCategory catAdd = new PreferenceCategory(act);
+            catAdd.setTitle("追加");
+            root.addPreference(catAdd);
+
+            Preference pAdd = new Preference(act);
+            pAdd.setTitle("音声モデルを追加 (.gguf)");
+            pAdd.setSummary("ファイルから取り込みます");
+            pAdd.setOnPreferenceClickListener(p -> {
+                act.openModelFilePicker();
+                return true;
+            });
+            catAdd.addPreference(pAdd);
+
+            PreferenceCategory catList = new PreferenceCategory(act);
+            catList.setTitle("取り込み済みモデル");
+            root.addPreference(catList);
+
+            List<VoiceCatalog.ModelInfo> models = VoiceCatalog.listExternalModels(act);
+            String[] builtin = new String[] { "yamato", "mio" };
+            if (models.isEmpty()) {
+                Preference pEmpty = new Preference(act);
+                pEmpty.setTitle("外部モデルはありません");
+                pEmpty.setSummary("上の項目から .gguf を追加してください");
+                pEmpty.setSelectable(false);
+                catList.addPreference(pEmpty);
+            } else {
+                for (VoiceCatalog.ModelInfo mi : models) {
+                    String fname = mi.file.getName();
+                    double mb = mi.file.length() / (1024.0 * 1024.0);
+                    Set<String> enabled = VoiceCatalog.getEnabledVoices(act, fname, mi.voices, builtin);
+                    List<String> enabledOrdered = new java.util.ArrayList<>();
+                    for (String v : mi.voices) {
+                        if (enabled.contains(v)) enabledOrdered.add(v);
+                    }
+                    String enabledText = enabledOrdered.isEmpty() ? "(なし)" : String.join(", ", enabledOrdered);
+
+                    Preference row = new Preference(act);
+                    row.setTitle(fname);
+                    row.setSummary(String.format(Locale.US, "%.1f MB ・ 有効: %s (%d/%d)",
+                        mb, enabledText, enabledOrdered.size(), mi.voices.length));
+                    row.setOnPreferenceClickListener(p -> {
+                        act.showModelVoicesDialog(mi, builtin);
+                        return true;
+                    });
+                    catList.addPreference(row);
+                }
+            }
+            setPreferenceScreen(root);
         }
     }
 
