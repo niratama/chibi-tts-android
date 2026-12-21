@@ -338,7 +338,8 @@ pub extern "system" fn Java_jp_poi_chibitts_NativeTts_nativeSynthesize(
         Ok(dict) => dict.apply(&normalized),
         Err(_) => normalized,
     };
-    let parts = frontend::sentences(&replaced);
+    let speech_text = frontend::normalize_for_speech(&replaced);
+    let parts = frontend::sentences(&speech_text);
     if parts.is_empty() {
         return 0;
     }

@@ -313,6 +313,196 @@ pub fn split_long_comma(text: &str, threshold: usize) -> Vec<String> {
     vec![text.to_string()]
 }
 
+/// Normalize Markdown decorations, time expressions (`H:MM`), numeric/time ranges (`〜`),
+/// and ISO/slash dates (`YYYY/MM/DD`, `YYYY-MM-DD`) into natural Japanese before `chibi-yomi`.
+pub fn normalize_for_speech(text: &str) -> String {
+    let mut lines_out: Vec<String> = Vec::new();
+    for raw_line in text.split('\n') {
+        let mut line = raw_line.trim_end_matches('\r').trim_start();
+        // Strip Markdown headings (# ## ### ...)
+        if line.starts_with('#') {
+            let trimmed = line.trim_start_matches('#');
+            if trimmed.starts_with(' ') || trimmed.starts_with('\t') {
+                line = trimmed.trim_start();
+            }
+        }
+        // Strip Markdown bullet markers at line start (- , * , + , • )
+        for prefix in ["- ", "* ", "+ ", "• "] {
+            if let Some(rest) = line.strip_prefix(prefix) {
+                line = rest.trim_start();
+                break;
+            }
+        }
+        let cleaned = strip_inline_markdown(line);
+        let dated = normalize_dates(&cleaned);
+        let timed = normalize_times(&dated);
+        let ranged = normalize_ranges(&timed);
+        lines_out.push(ranged);
+    }
+    lines_out.join("\n")
+}
+
+fn strip_inline_markdown(s: &str) -> String {
+    // Convert [label](http...) -> label
+    let mut out = String::with_capacity(s.len());
+    let chars: Vec<char> = s.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '[' {
+            if let Some(close_bracket) = chars[i + 1..].iter().position(|&c| c == ']') {
+                let cb = i + 1 + close_bracket;
+                if cb + 1 < chars.len() && chars[cb + 1] == '(' {
+                    if let Some(close_paren) = chars[cb + 2..].iter().position(|&c| c == ')') {
+                        let url: String = chars[cb + 2..cb + 2 + close_paren].iter().collect();
+                        if url.starts_with("http://") || url.starts_with("https://") {
+                            for &c in &chars[i + 1..cb] {
+                                out.push(c);
+                            }
+                            i = cb + 2 + close_paren + 1;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        // Strip **, __, ~~, `
+        if i + 1 < chars.len()
+            && ((chars[i] == '*' && chars[i + 1] == '*')
+                || (chars[i] == '_' && chars[i + 1] == '_')
+                || (chars[i] == '~' && chars[i + 1] == '~'))
+        {
+            i += 2;
+            continue;
+        }
+        if chars[i] == '`' {
+            i += 1;
+            continue;
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+fn parse_ascii_uint(bytes: &[u8]) -> Option<u32> {
+    if bytes.is_empty() || !bytes.iter().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    std::str::from_utf8(bytes).ok()?.parse().ok()
+}
+
+/// Convert `YYYY/MM/DD` and `YYYY-MM-DD` into `YYYY年M月D日`.
+fn normalize_dates(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = String::with_capacity(s.len() + 16);
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit()
+            && (i == 0 || !bytes[i - 1].is_ascii_digit())
+            && i + 8 <= bytes.len()
+        {
+            if let Some(year) = parse_ascii_uint(&bytes[i..i + 4]) {
+                let sep = bytes[i + 4];
+                if (1900..=2100).contains(&year) && (sep == b'/' || sep == b'-') {
+                    let mut m_end = i + 5;
+                    while m_end < bytes.len() && m_end < i + 7 && bytes[m_end].is_ascii_digit() {
+                        m_end += 1;
+                    }
+                    if m_end > i + 5 && m_end < bytes.len() && bytes[m_end] == sep {
+                        let mut d_end = m_end + 1;
+                        while d_end < bytes.len() && d_end < m_end + 3 && bytes[d_end].is_ascii_digit() {
+                            d_end += 1;
+                        }
+                        let after_ok = d_end == bytes.len() || !bytes[d_end].is_ascii_digit();
+                        if d_end > m_end + 1 && after_ok {
+                            if let (Some(m), Some(d)) = (
+                                parse_ascii_uint(&bytes[i + 5..m_end]),
+                                parse_ascii_uint(&bytes[m_end + 1..d_end]),
+                            ) {
+                                if (1..=12).contains(&m) && (1..=31).contains(&d) {
+                                    out.push_str(&format!("{year}年{m}月{d}日"));
+                                    i = d_end;
+                                    continue;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let ch = s[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// Convert `H:MM` / `HH:MM` (0..=29 : 00..=59) into `H時` or `H時M分`.
+fn normalize_times(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = String::with_capacity(s.len() + 16);
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() && (i == 0 || (!bytes[i - 1].is_ascii_digit() && bytes[i - 1] != b':')) {
+            let mut h_end = i;
+            while h_end < bytes.len() && h_end < i + 2 && bytes[h_end].is_ascii_digit() {
+                h_end += 1;
+            }
+            if h_end > i
+                && h_end + 2 < bytes.len()
+                && bytes[h_end] == b':'
+                && bytes[h_end + 1].is_ascii_digit()
+                && bytes[h_end + 2].is_ascii_digit()
+            {
+                let m_end = h_end + 3;
+                let after_ok = m_end == bytes.len()
+                    || (!bytes[m_end].is_ascii_digit() && bytes[m_end] != b':');
+                if after_ok {
+                    if let (Some(h), Some(m)) = (
+                        parse_ascii_uint(&bytes[i..h_end]),
+                        parse_ascii_uint(&bytes[h_end + 1..m_end]),
+                    ) {
+                        if h <= 29 && m <= 59 {
+                            if m == 0 {
+                                out.push_str(&format!("{h}時"));
+                            } else {
+                                out.push_str(&format!("{h}時{m}分"));
+                            }
+                            i = m_end;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        let ch = s[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// Convert range wave dash (`〜` / `~`) between numeric/time expressions into `から`.
+fn normalize_ranges(s: &str) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = String::with_capacity(s.len() + 8);
+    for (i, &ch) in chars.iter().enumerate() {
+        if (ch == '〜' || ch == '~') && i > 0 && i + 1 < chars.len() {
+            let prev = chars[i - 1];
+            let next = chars[i + 1];
+            let prev_ok = prev.is_ascii_digit()
+                || matches!(prev, '時' | '分' | '秒' | '日' | '月' | '年' | '度' | '%' | '円');
+            let next_ok = next.is_ascii_digit();
+            if prev_ok && next_ok {
+                out.push_str("から");
+                continue;
+            }
+        }
+        out.push(ch);
+    }
+    out
+}
+
 /// User-defined pronunciation dictionary (longest-match replacement before chibi-yomi).
 /// Supports Japanese proper nouns, short abbreviations (e.g. PTT, BLE), and English words.
 #[derive(Default)]
@@ -519,5 +709,20 @@ mod tests {
         );
         // ASCII word boundary: "Muse" inside "Museum" must not be replaced
         assert_eq!(dict.apply("MuseとMuseum"), "ミューズとMuseum");
+    }
+
+    #[test]
+    fn normalize_for_speech_handles_markdown_times_ranges_and_dates() {
+        let input = "**睡眠**\n- 2:55〜10:03、総睡眠時間6時間43分";
+        assert_eq!(
+            normalize_for_speech(input),
+            "睡眠\n2時55分から10時3分、総睡眠時間6時間43分"
+        );
+        assert_eq!(
+            normalize_for_speech("### 予定\n- 2026/12/21 07:00〜09:30 [詳細](https://example.com)"),
+            "予定\n2026年12月21日 7時から9時30分 詳細"
+        );
+        // Ratios or H:MM:SS should not be mangled into H時M分
+        assert_eq!(normalize_for_speech("比率 1:2 と 12:34:56"), "比率 1:2 と 12:34:56");
     }
 }
