@@ -30,8 +30,10 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 @SuppressWarnings("deprecation")
 public class SettingsActivity extends Activity {
@@ -263,32 +265,61 @@ public class SettingsActivity extends Activity {
             Toast.makeText(this, "追加済みの外部モデルはありません", Toast.LENGTH_SHORT).show();
             return;
         }
+        String[] builtin = new String[] { "yamato", "mio" };
         String[] labels = new String[models.size()];
         for (int i = 0; i < models.size(); i++) {
             VoiceCatalog.ModelInfo mi = models.get(i);
             double mb = mi.file.length() / (1024.0 * 1024.0);
-            labels[i] = String.format(Locale.US, "%s (%.1f MB)\n話者: %s",
-                mi.file.getName(), mb, String.join(", ", Arrays.asList(mi.voices)));
+            Set<String> enabled = VoiceCatalog.getEnabledVoices(this, mi.file.getName(), mi.voices, builtin);
+            List<String> enabledOrdered = new java.util.ArrayList<>();
+            for (String v : mi.voices) {
+                if (enabled.contains(v)) enabledOrdered.add(v);
+            }
+            String enabledText = enabledOrdered.isEmpty() ? "(なし)" : String.join(", ", enabledOrdered);
+            labels[i] = String.format(Locale.US, "%s (%.1f MB)\n有効: %s (%d/%d)",
+                mi.file.getName(), mb, enabledText, enabledOrdered.size(), mi.voices.length);
         }
         new AlertDialog.Builder(this)
-            .setTitle("追加済みモデル (タップで削除)")
-            .setItems(labels, (d, which) -> {
-                VoiceCatalog.ModelInfo target = models.get(which);
-                new AlertDialog.Builder(this)
-                    .setTitle("モデルを削除")
-                    .setMessage(target.file.getName() + " を削除しますか？")
-                    .setPositiveButton("削除", (d2, w2) -> {
-                        if (target.file.delete()) {
-                            Toast.makeText(this, "削除しました: " + target.file.getName(), Toast.LENGTH_SHORT).show();
-                        } else {
-                            Toast.makeText(this, "削除に失敗しました", Toast.LENGTH_SHORT).show();
-                        }
-                        updateStatus(lastStatus);
-                    })
-                    .setNegativeButton("キャンセル", null)
-                    .show();
-            })
+            .setTitle("追加済みモデル (タップで話者選択/削除)")
+            .setItems(labels, (d, which) -> showModelVoicesDialog(models.get(which), builtin))
             .setNegativeButton("閉じる", null)
+            .show();
+    }
+
+    private void showModelVoicesDialog(VoiceCatalog.ModelInfo target, String[] builtin) {
+        String fname = target.file.getName();
+        Set<String> current = VoiceCatalog.getEnabledVoices(this, fname, target.voices, builtin);
+        boolean[] checked = new boolean[target.voices.length];
+        for (int i = 0; i < target.voices.length; i++) {
+            checked[i] = current.contains(target.voices[i]);
+        }
+        new AlertDialog.Builder(this)
+            .setTitle(fname + " の使用話者")
+            .setMultiChoiceItems(target.voices, checked, (dialog, which, isChecked) -> checked[which] = isChecked)
+            .setPositiveButton("保存", (d, w) -> {
+                Set<String> next = new HashSet<>();
+                for (int i = 0; i < target.voices.length; i++) {
+                    if (checked[i]) next.add(target.voices[i]);
+                }
+                VoiceCatalog.setEnabledVoices(this, fname, next);
+                Toast.makeText(this, fname + ": " + next.size() + " 話者を有効化", Toast.LENGTH_SHORT).show();
+                updateStatus(lastStatus);
+            })
+            .setNeutralButton("モデル削除", (d, w) -> new AlertDialog.Builder(this)
+                .setTitle("モデルを削除")
+                .setMessage(fname + " を削除しますか？")
+                .setPositiveButton("削除", (d2, w2) -> {
+                    if (target.file.delete()) {
+                        VoiceCatalog.clearModelPrefs(this, fname);
+                        Toast.makeText(this, "削除しました: " + fname, Toast.LENGTH_SHORT).show();
+                    } else {
+                        Toast.makeText(this, "削除に失敗しました", Toast.LENGTH_SHORT).show();
+                    }
+                    updateStatus(lastStatus);
+                })
+                .setNegativeButton("キャンセル", null)
+                .show())
+            .setNegativeButton("キャンセル", null)
             .show();
     }
 
@@ -349,8 +380,10 @@ public class SettingsActivity extends Activity {
             Toast.makeText(this, "モデルの保存に失敗しました", Toast.LENGTH_LONG).show();
             return;
         }
+        Set<String> defEnabled = VoiceCatalog.defaultEnabledVoices(voices, new String[] { "yamato", "mio" });
+        VoiceCatalog.setEnabledVoices(this, rawName, defEnabled);
         Toast.makeText(this,
-            "追加しました: " + rawName + " (" + String.join(", ", Arrays.asList(voices)) + ")",
+            "追加しました: " + rawName + " (有効: " + String.join(", ", defEnabled) + ")",
             Toast.LENGTH_LONG).show();
         updateStatus(lastStatus);
     }

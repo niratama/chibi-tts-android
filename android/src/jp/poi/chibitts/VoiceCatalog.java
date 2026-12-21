@@ -1,6 +1,7 @@
 package jp.poi.chibitts;
 
 import android.content.Context;
+import android.content.SharedPreferences;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -11,11 +12,13 @@ import java.util.Locale;
 import java.util.Set;
 
 /**
- * Unified catalog of voices from the built-in TTS model plus any imported external `.gguf` models
- * under `getFilesDir()/tts_models/`.
+ * Unified catalog of voices from the built-in TTS model plus enabled voices from imported
+ * external `.gguf` models under `getFilesDir()/tts_models/`.
  */
 public final class VoiceCatalog {
     public static final String MODELS_DIR = "tts_models";
+    public static final String KEY_CATALOG_REV = "catalog_rev";
+    private static final String KEY_ENABLED_PREFIX = "model_voices:";
 
     public static final class VoiceEntry {
         public final String voiceName;     // Android Voice name, e.g. "ja-jp-chibi-mimi"
@@ -45,6 +48,63 @@ public final class VoiceCatalog {
 
     public static File modelsDir(Context ctx) {
         return new File(ctx.getFilesDir(), MODELS_DIR);
+    }
+
+    private static SharedPreferences prefs(Context ctx) {
+        return ctx.getSharedPreferences(ChibiTtsService.PREFS_NAME, Context.MODE_PRIVATE);
+    }
+
+    public static void bumpRevision(Context ctx) {
+        SharedPreferences p = prefs(ctx);
+        p.edit().putLong(KEY_CATALOG_REV, p.getLong(KEY_CATALOG_REV, 0L) + 1L).apply();
+    }
+
+    public static Set<String> defaultEnabledVoices(String[] modelVoices, String[] builtinVoices) {
+        Set<String> builtin = new HashSet<>();
+        if (builtinVoices != null) {
+            builtin.addAll(Arrays.asList(builtinVoices));
+        } else {
+            builtin.add("yamato");
+            builtin.add("mio");
+        }
+        Set<String> novel = new HashSet<>();
+        for (String v : modelVoices) {
+            if (!builtin.contains(v)) {
+                novel.add(v);
+            }
+        }
+        if (!novel.isEmpty()) {
+            return novel;
+        }
+        // If every voice in the model collides with builtin names (e.g. a fine-tuned replacement),
+        // enable all of them by default so the model is still usable out of the box.
+        return new HashSet<>(Arrays.asList(modelVoices));
+    }
+
+    public static Set<String> getEnabledVoices(Context ctx, String fileName, String[] modelVoices, String[] builtinVoices) {
+        SharedPreferences p = prefs(ctx);
+        String key = KEY_ENABLED_PREFIX + fileName;
+        if (p.contains(key)) {
+            Set<String> saved = p.getStringSet(key, null);
+            return saved != null ? new HashSet<>(saved) : new HashSet<>();
+        }
+        return defaultEnabledVoices(modelVoices, builtinVoices);
+    }
+
+    public static void setEnabledVoices(Context ctx, String fileName, Set<String> enabled) {
+        SharedPreferences p = prefs(ctx);
+        p.edit()
+            .putStringSet(KEY_ENABLED_PREFIX + fileName, new HashSet<>(enabled))
+            .putLong(KEY_CATALOG_REV, p.getLong(KEY_CATALOG_REV, 0L) + 1L)
+            .apply();
+    }
+
+    public static void clearModelPrefs(Context ctx, String fileName) {
+        SharedPreferences p = prefs(ctx);
+        p.edit()
+            .remove(KEY_ENABLED_PREFIX + fileName)
+            .putLong(KEY_CATALOG_REV, p.getLong(KEY_CATALOG_REV, 0L) + 1L)
+            .apply();
     }
 
     public static String slugify(String filename) {
@@ -98,12 +158,17 @@ public final class VoiceCatalog {
 
         for (ModelInfo mi : listExternalModels(ctx)) {
             String fname = mi.file.getName();
+            Set<String> enabled = getEnabledVoices(ctx, fname, mi.voices, base);
+            if (enabled.isEmpty()) continue;
+
             String stem = fname.toLowerCase(Locale.ROOT).endsWith(".gguf")
                 ? fname.substring(0, fname.length() - 5)
                 : fname;
             String slug = slugify(fname);
             for (int i = 0; i < mi.voices.length; i++) {
                 String raw = mi.voices[i];
+                if (!enabled.contains(raw)) continue;
+
                 String candidate = ChibiTtsService.VOICE_PREFIX + raw;
                 String vname = usedNames.contains(candidate)
                     ? (ChibiTtsService.VOICE_PREFIX + slug + "-" + raw)
@@ -126,11 +191,11 @@ public final class VoiceCatalog {
     }
 
     public static long computeModelsStamp(Context ctx) {
+        long h = 17L * 31L + prefs(ctx).getLong(KEY_CATALOG_REV, 0L);
         File dir = modelsDir(ctx);
-        if (!dir.isDirectory()) return 0L;
+        if (!dir.isDirectory()) return h;
         File[] files = dir.listFiles((d, name) -> name.toLowerCase(Locale.ROOT).endsWith(".gguf"));
-        if (files == null || files.length == 0) return 0L;
-        long h = 17L;
+        if (files == null || files.length == 0) return h;
         Arrays.sort(files, (a, b) -> a.getName().compareTo(b.getName()));
         for (File f : files) {
             h = 31L * h + f.getName().hashCode();
