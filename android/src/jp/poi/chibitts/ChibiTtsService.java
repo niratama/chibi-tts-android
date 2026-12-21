@@ -50,8 +50,10 @@ public class ChibiTtsService extends TextToSpeechService {
 
     private volatile boolean initialized = false;
     private volatile long loadedCustomDictMtime = -1L;
+    private volatile long catalogStamp = -1L;
     private volatile String currentVoice = VOICE_PREFIX + "mio";
-    private String[] nativeVoices = new String[] { "yamato", "mio" };
+    private String[] builtinVoices = new String[] { "yamato", "mio" };
+    private List<VoiceCatalog.VoiceEntry> catalog = Collections.emptyList();
     private int sampleRate = 24000;
 
     @Override
@@ -62,6 +64,7 @@ public class ChibiTtsService extends TextToSpeechService {
 
     private synchronized boolean ensureInitialized() {
         if (initialized) {
+            refreshCatalogIfChanged();
             return true;
         }
         try {
@@ -82,18 +85,58 @@ public class ChibiTtsService extends TextToSpeechService {
             }
             String[] voices = NativeTts.nativeVoices();
             if (voices != null && voices.length > 0) {
-                nativeVoices = voices;
+                builtinVoices = voices;
             }
             sampleRate = NativeTts.nativeSampleRate();
             SharedPreferences prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
             currentVoice = prefs.getString(KEY_DEFAULT_VOICE, VOICE_PREFIX + "mio");
             initialized = true;
             reloadCustomDictIfChanged();
-            Log.i(TAG, "Initialized chibi-tts: sr=" + sampleRate + " voices=" + nativeVoices.length);
+            refreshCatalogIfChanged();
+            Log.i(TAG, "Initialized chibi-tts: sr=" + sampleRate + " totalVoices=" + catalog.size());
             return true;
         } catch (Throwable t) {
             Log.e(TAG, "Init error", t);
             return false;
+        }
+    }
+
+    private synchronized void refreshCatalogIfChanged() {
+        long stamp = VoiceCatalog.computeModelsStamp(this);
+        if (stamp == catalogStamp && !catalog.isEmpty()) {
+            return;
+        }
+        catalog = VoiceCatalog.build(this, builtinVoices);
+        catalogStamp = stamp;
+        Log.i(TAG, "Voice catalog refreshed: count=" + catalog.size());
+    }
+
+    private synchronized boolean ensureModelLoaded(String modelPath) {
+        if (modelPath == null) {
+            try (AssetFileDescriptor ttsAfd = getAssets().openFd("models/" + MODEL_FILES[2])) {
+                int rc = NativeTts.nativeLoadTtsFromFd(
+                    ttsAfd.getParcelFileDescriptor().getFd(),
+                    ttsAfd.getStartOffset(),
+                    ttsAfd.getLength()
+                );
+                if (rc != 0) {
+                    Log.e(TAG, "nativeLoadTtsFromFd failed: rc=" + rc);
+                    return false;
+                }
+                sampleRate = NativeTts.nativeSampleRate();
+                return true;
+            } catch (IOException e) {
+                Log.e(TAG, "Failed to open builtin tts asset", e);
+                return false;
+            }
+        } else {
+            int rc = NativeTts.nativeLoadTtsFile(modelPath);
+            if (rc != 0) {
+                Log.e(TAG, "nativeLoadTtsFile failed: rc=" + rc + " path=" + modelPath);
+                return false;
+            }
+            sampleRate = NativeTts.nativeSampleRate();
+            return true;
         }
     }
 
@@ -184,9 +227,9 @@ public class ChibiTtsService extends TextToSpeechService {
     public List<Voice> onGetVoices() {
         ensureInitialized();
         List<Voice> list = new ArrayList<>();
-        for (String name : nativeVoices) {
+        for (VoiceCatalog.VoiceEntry entry : catalog) {
             list.add(new Voice(
-                VOICE_PREFIX + name,
+                entry.voiceName,
                 Locale.JAPAN,
                 Voice.QUALITY_HIGH,
                 Voice.LATENCY_NORMAL,
@@ -202,20 +245,17 @@ public class ChibiTtsService extends TextToSpeechService {
         if (!isJapanese(lang)) {
             return null;
         }
+        ensureInitialized();
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        return prefs.getString(KEY_DEFAULT_VOICE, VOICE_PREFIX + "mio");
+        String saved = prefs.getString(KEY_DEFAULT_VOICE, VOICE_PREFIX + "mio");
+        return findEntry(saved) != null ? saved : (VOICE_PREFIX + "mio");
     }
 
     @Override
     public int onIsValidVoiceName(String voiceName) {
         if (voiceName == null) return TextToSpeech.ERROR;
         ensureInitialized();
-        for (String name : nativeVoices) {
-            if ((VOICE_PREFIX + name).equals(voiceName) || name.equals(voiceName)) {
-                return TextToSpeech.SUCCESS;
-            }
-        }
-        return TextToSpeech.ERROR;
+        return findEntry(voiceName) != null ? TextToSpeech.SUCCESS : TextToSpeech.ERROR;
     }
 
     @Override
@@ -227,23 +267,25 @@ public class ChibiTtsService extends TextToSpeechService {
         return TextToSpeech.ERROR;
     }
 
-    private int resolveVoiceIndex(String requestedVoice) {
-        String target = (requestedVoice != null && !requestedVoice.isEmpty())
-            ? requestedVoice
-            : currentVoice;
-        if (target != null) {
-            for (int i = 0; i < nativeVoices.length; i++) {
-                if ((VOICE_PREFIX + nativeVoices[i]).equals(target) || nativeVoices[i].equals(target)) {
-                    return i;
-                }
+    private VoiceCatalog.VoiceEntry findEntry(String name) {
+        if (name == null || name.isEmpty()) return null;
+        for (VoiceCatalog.VoiceEntry e : catalog) {
+            if (e.voiceName.equals(name) || e.shortName.equals(name)) {
+                return e;
             }
         }
-        for (int i = 0; i < nativeVoices.length; i++) {
-            if ("mio".equals(nativeVoices[i])) {
-                return i;
-            }
-        }
-        return 0;
+        return null;
+    }
+
+    private VoiceCatalog.VoiceEntry resolveEntry(String requestedVoice) {
+        VoiceCatalog.VoiceEntry e = findEntry(requestedVoice);
+        if (e != null) return e;
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        e = findEntry(prefs.getString(KEY_DEFAULT_VOICE, currentVoice));
+        if (e != null) return e;
+        e = findEntry(VOICE_PREFIX + "mio");
+        if (e != null) return e;
+        return catalog.isEmpty() ? null : catalog.get(0);
     }
 
     @Override
@@ -265,6 +307,12 @@ public class ChibiTtsService extends TextToSpeechService {
             return;
         }
 
+        VoiceCatalog.VoiceEntry entry = resolveEntry(request.getVoiceName());
+        if (entry == null || !ensureModelLoaded(entry.modelPath)) {
+            callback.error();
+            return;
+        }
+
         reloadCustomDictIfChanged();
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         String mode = prefs.getString(KEY_PERF_MODE, MODE_4T_COMMA);
@@ -276,7 +324,6 @@ public class ChibiTtsService extends TextToSpeechService {
         float gain = prefs.getFloat(KEY_GAIN, DEFAULT_GAIN);
         NativeTts.nativeSetThreads(threads);
 
-        int voiceIdx = resolveVoiceIndex(request.getVoiceName());
         float speed = Math.max(0.25f, Math.min(4.0f, request.getSpeechRate() / 100.0f));
         float pitchRatio = Math.max(0.5f, Math.min(2.0f, request.getPitch() / 100.0f));
         float pitchShift = (float) Math.log(pitchRatio);
@@ -290,7 +337,7 @@ public class ChibiTtsService extends TextToSpeechService {
 
         int rc = NativeTts.nativeSynthesize(
             text,
-            voiceIdx,
+            entry.voiceIndex,
             speed,
             pitchShift,
             pitchRange,
@@ -316,10 +363,10 @@ public class ChibiTtsService extends TextToSpeechService {
 
         long totalMs = (System.nanoTime() - startNs) / 1_000_000L;
         if (rc < 0) {
-            Log.w(TAG, "nativeSynthesize failed: rc=" + rc + " mode=" + mode + " len=" + text.length());
+            Log.w(TAG, "nativeSynthesize failed: rc=" + rc + " voice=" + entry.voiceName + " mode=" + mode + " len=" + text.length());
             callback.error();
         } else {
-            Log.i(TAG, "synth mode=" + mode + " len=" + text.length()
+            Log.i(TAG, "synth voice=" + entry.voiceName + " mode=" + mode + " len=" + text.length()
                 + " ttfa=" + firstChunkMs[0] + "ms total=" + totalMs + "ms rc=" + rc);
             callback.done();
         }

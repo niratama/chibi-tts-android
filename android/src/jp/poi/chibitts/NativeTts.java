@@ -15,6 +15,9 @@ public final class NativeTts {
         int wordsFd, long wordsOffset, long wordsLen,
         int ttsFd, long ttsOffset, long ttsLen
     );
+    public static native String[] nativeInspectTtsFile(String path);
+    public static native int nativeLoadTtsFile(String path);
+    public static native int nativeLoadTtsFromFd(int ttsFd, long ttsOffset, long ttsLen);
     public static native int nativeSampleRate();
     public static native String[] nativeVoices();
     public static native void nativeSetThreads(int threads);

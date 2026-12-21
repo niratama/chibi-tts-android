@@ -1,5 +1,6 @@
 mod frontend;
 
+use std::alloc::{alloc, dealloc, Layout};
 use std::fs::File;
 use std::mem::ManuallyDrop;
 use std::os::unix::fs::FileExt;
@@ -16,10 +17,76 @@ use jni::sys::{jboolean, jfloat, jint, jlong};
 use jni::JNIEnv;
 use unicode_normalization::UnicodeNormalization;
 
+/// 32-byte aligned owned buffer so TTS GGUF weights can be hot-swapped without leaking memory.
+struct AlignedBuf {
+    ptr: *mut u8,
+    layout: Layout,
+    len: usize,
+}
+
+// SAFETY: AlignedBuf exclusively owns its heap allocation and is only read immutably after creation.
+unsafe impl Send for AlignedBuf {}
+unsafe impl Sync for AlignedBuf {}
+
+impl AlignedBuf {
+    fn from_slice(src: &[u8]) -> Result<Self, String> {
+        let len = src.len();
+        if len == 0 {
+            return Err("empty GGUF buffer".into());
+        }
+        let layout = Layout::from_size_align(len, 32).map_err(|e| format!("layout: {e}"))?;
+        let ptr = unsafe { alloc(layout) };
+        if ptr.is_null() {
+            return Err("allocation failed".into());
+        }
+        unsafe {
+            std::ptr::copy_nonoverlapping(src.as_ptr(), ptr, len);
+        }
+        Ok(Self { ptr, layout, len })
+    }
+
+    fn as_slice(&self) -> &[u8] {
+        unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
+    }
+}
+
+impl Drop for AlignedBuf {
+    fn drop(&mut self) {
+        unsafe {
+            dealloc(self.ptr, self.layout);
+        }
+    }
+}
+
+/// Holds a `TtsModel` alongside its owned 32-byte aligned GGUF buffer.
+/// Field order matters: `model` is dropped before `_buf`.
+struct LoadedTts {
+    model: TtsModel<'static>,
+    _buf: AlignedBuf,
+    source_key: String,
+}
+
+impl LoadedTts {
+    fn from_bytes(raw: &[u8], source_key: String) -> Result<Self, String> {
+        let buf = AlignedBuf::from_slice(raw)?;
+        // SAFETY: `buf` is heap-allocated at a stable address and owned by `Self`,
+        // and `model` is declared before `_buf` so `model` is dropped first.
+        let static_slice: &'static [u8] =
+            unsafe { std::slice::from_raw_parts(buf.as_slice().as_ptr(), buf.as_slice().len()) };
+        let gguf = chibi_core::gguf::read(static_slice)?;
+        let model = TtsModel::new(&gguf)?;
+        Ok(Self {
+            model,
+            _buf: buf,
+            source_key,
+        })
+    }
+}
+
 struct Engine {
     yomi: YomiModel<'static>,
     words: Words,
-    tts: TtsModel<'static>,
+    tts: RwLock<LoadedTts>,
     custom_dict: RwLock<frontend::CustomDict>,
     cancel_gen: AtomicU64,
 }
@@ -28,7 +95,9 @@ static ENGINE: OnceLock<Engine> = OnceLock::new();
 
 fn read_fd_slice(fd: jint, offset: jlong, length: jlong) -> Result<Vec<u8>, String> {
     if fd < 0 || offset < 0 || length <= 0 {
-        return Err(format!("invalid fd slice: fd={fd} offset={offset} length={length}"));
+        return Err(format!(
+            "invalid fd slice: fd={fd} offset={offset} length={length}"
+        ));
     }
     let len = usize::try_from(length).map_err(|_| "length overflow".to_string())?;
     let off = u64::try_from(offset).map_err(|_| "offset overflow".to_string())?;
@@ -44,6 +113,7 @@ fn init_engine_from_buffers(
     yomi_raw: &[u8],
     words_raw: &[u8],
     tts_raw: &[u8],
+    tts_key: String,
 ) -> Result<&'static Engine, String> {
     if let Some(e) = ENGINE.get() {
         return Ok(e);
@@ -56,14 +126,12 @@ fn init_engine_from_buffers(
     let tsv = std::str::from_utf8(words_raw).map_err(|e| format!("words utf8: {e}"))?;
     words.load(tsv)?;
 
-    let tts_bytes = chibi_core::memory::leak_aligned(tts_raw);
-    let tts_file = chibi_core::gguf::read(tts_bytes)?;
-    let tts = TtsModel::new(&tts_file)?;
+    let loaded_tts = LoadedTts::from_bytes(tts_raw, tts_key)?;
 
     let _ = ENGINE.set(Engine {
         yomi,
         words,
-        tts,
+        tts: RwLock::new(loaded_tts),
         custom_dict: RwLock::new(frontend::CustomDict::default()),
         cancel_gen: AtomicU64::new(0),
     });
@@ -77,7 +145,7 @@ fn load_engine(yomi_path: &str, words_path: &str, tts_path: &str) -> Result<&'st
     let yomi_raw = std::fs::read(yomi_path).map_err(|e| format!("read yomi: {e}"))?;
     let words_raw = std::fs::read(words_path).map_err(|e| format!("read words: {e}"))?;
     let tts_raw = std::fs::read(tts_path).map_err(|e| format!("read tts: {e}"))?;
-    init_engine_from_buffers(&yomi_raw, &words_raw, &tts_raw)
+    init_engine_from_buffers(&yomi_raw, &words_raw, &tts_raw, tts_path.to_string())
 }
 
 #[inline]
@@ -87,6 +155,7 @@ fn is_cancelled(engine: &Engine, epoch: u64) -> bool {
 
 fn synth_piece(
     engine: &Engine,
+    tts: &TtsModel<'_>,
     piece: &str,
     options: &Options,
     epoch: u64,
@@ -108,7 +177,7 @@ fn synth_piece(
                 if is_cancelled(engine, epoch) {
                     return Ok(Vec::new());
                 }
-                out.extend_from_slice(&synth_piece(engine, &s, options, epoch, depth + 1)?);
+                out.extend_from_slice(&synth_piece(engine, tts, &s, options, epoch, depth + 1)?);
             }
             return Ok(out);
         }
@@ -123,13 +192,13 @@ fn synth_piece(
     let Some((ids, stress)) = frontend::from_layer1(
         &l1.symbols,
         &l1.pitch,
-        &engine.tts.config.symbols,
-        engine.tts.config.pitch_values,
+        &tts.config.symbols,
+        tts.config.pitch_values,
     ) else {
         return Ok(Vec::new());
     };
 
-    if ids.len() > engine.tts.config.max_tokens && depth < 4 {
+    if ids.len() > tts.config.max_tokens && depth < 4 {
         let sub = frontend::shorter(piece);
         if !sub.is_empty() {
             let mut out = Vec::new();
@@ -137,7 +206,7 @@ fn synth_piece(
                 if is_cancelled(engine, epoch) {
                     return Ok(Vec::new());
                 }
-                out.extend_from_slice(&synth_piece(engine, &s, options, epoch, depth + 1)?);
+                out.extend_from_slice(&synth_piece(engine, tts, &s, options, epoch, depth + 1)?);
             }
             return Ok(out);
         }
@@ -147,11 +216,16 @@ fn synth_piece(
         return Ok(Vec::new());
     }
 
-    let out = engine.tts.synthesize(&ids, &stress, options, None, None)?;
+    let out = tts.synthesize(&ids, &stress, options, None, None)?;
     Ok(out.audio)
 }
 
-fn emit_pcm16(env: &mut JNIEnv, callback: &JObject, samples: &[f32], gain: f32) -> Result<bool, String> {
+fn emit_pcm16(
+    env: &mut JNIEnv,
+    callback: &JObject,
+    samples: &[f32],
+    gain: f32,
+) -> Result<bool, String> {
     if samples.is_empty() {
         return Ok(false);
     }
@@ -175,6 +249,22 @@ fn emit_pcm16(env: &mut JNIEnv, callback: &JObject, samples: &[f32], gain: f32) 
         .map_err(|e| format!("onAudioChunk: {e}"))?;
     let _ = env.delete_local_ref(obj);
     Ok(true)
+}
+
+fn vec_to_jstring_array<'local>(
+    env: &mut JNIEnv<'local>,
+    items: &[String],
+) -> JObjectArray<'local> {
+    let str_class = env.find_class("java/lang/String").expect("String class");
+    let arr = env
+        .new_object_array(items.len() as i32, str_class, JObject::null())
+        .expect("new_object_array");
+    for (i, v) in items.iter().enumerate() {
+        if let Ok(s) = env.new_string(v) {
+            let _ = env.set_object_array_element(&arr, i as i32, s);
+        }
+    }
+    arr
 }
 
 #[unsafe(no_mangle)]
@@ -231,9 +321,90 @@ pub extern "system" fn Java_jp_poi_chibitts_NativeTts_nativeInitFromFds(
     let Ok(tts_raw) = read_fd_slice(tts_fd, tts_offset, tts_len) else {
         return -3;
     };
-    match init_engine_from_buffers(&yomi_raw, &words_raw, &tts_raw) {
+    match init_engine_from_buffers(&yomi_raw, &words_raw, &tts_raw, "builtin".to_string()) {
         Ok(_) => 0,
         Err(_) => -4,
+    }
+}
+
+/// Validates a `chibi-tts` GGUF file and returns its voice names (or empty array if invalid).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_jp_poi_chibitts_NativeTts_nativeInspectTtsFile<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    path: JString<'local>,
+) -> JObjectArray<'local> {
+    let voices: Vec<String> = (|| -> Result<Vec<String>, String> {
+        let p = env.get_string(&path).map_err(|e| format!("{e}"))?;
+        let raw = std::fs::read(p.to_str().unwrap_or("")).map_err(|e| format!("{e}"))?;
+        let loaded = LoadedTts::from_bytes(&raw, String::new())?;
+        Ok(loaded.model.config.voices.clone())
+    })()
+    .unwrap_or_default();
+    vec_to_jstring_array(&mut env, &voices)
+}
+
+/// Hot-swaps the active TTS model to an external GGUF file (no-op if already loaded).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_jp_poi_chibitts_NativeTts_nativeLoadTtsFile(
+    mut env: JNIEnv,
+    _class: JClass,
+    path: JString,
+) -> jint {
+    let Some(engine) = ENGINE.get() else {
+        return -1;
+    };
+    let Ok(jp) = env.get_string(&path) else {
+        return -2;
+    };
+    let path_str = jp.to_str().unwrap_or("");
+    if let Ok(guard) = engine.tts.read() {
+        if guard.source_key == path_str {
+            return 0;
+        }
+    }
+    let Ok(raw) = std::fs::read(path_str) else {
+        return -3;
+    };
+    let Ok(loaded) = LoadedTts::from_bytes(&raw, path_str.to_string()) else {
+        return -4;
+    };
+    if let Ok(mut guard) = engine.tts.write() {
+        *guard = loaded;
+        0
+    } else {
+        -5
+    }
+}
+
+/// Hot-swaps the active TTS model back to the built-in APK asset (no-op if already loaded).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_jp_poi_chibitts_NativeTts_nativeLoadTtsFromFd(
+    _env: JNIEnv,
+    _class: JClass,
+    tts_fd: jint,
+    tts_offset: jlong,
+    tts_len: jlong,
+) -> jint {
+    let Some(engine) = ENGINE.get() else {
+        return -1;
+    };
+    if let Ok(guard) = engine.tts.read() {
+        if guard.source_key == "builtin" {
+            return 0;
+        }
+    }
+    let Ok(raw) = read_fd_slice(tts_fd, tts_offset, tts_len) else {
+        return -2;
+    };
+    let Ok(loaded) = LoadedTts::from_bytes(&raw, "builtin".to_string()) else {
+        return -3;
+    };
+    if let Ok(mut guard) = engine.tts.write() {
+        *guard = loaded;
+        0
+    } else {
+        -4
     }
 }
 
@@ -244,7 +415,8 @@ pub extern "system" fn Java_jp_poi_chibitts_NativeTts_nativeSampleRate(
 ) -> jint {
     ENGINE
         .get()
-        .map(|e| e.tts.config.sample_rate as jint)
+        .and_then(|e| e.tts.read().ok())
+        .map(|t| t.model.config.sample_rate as jint)
         .unwrap_or(24000)
 }
 
@@ -255,18 +427,10 @@ pub extern "system" fn Java_jp_poi_chibitts_NativeTts_nativeVoices<'local>(
 ) -> JObjectArray<'local> {
     let voices: Vec<String> = ENGINE
         .get()
-        .map(|e| e.tts.config.voices.clone())
+        .and_then(|e| e.tts.read().ok())
+        .map(|t| t.model.config.voices.clone())
         .unwrap_or_default();
-    let str_class = env.find_class("java/lang/String").expect("String class");
-    let arr = env
-        .new_object_array(voices.len() as i32, str_class, JObject::null())
-        .expect("new_object_array");
-    for (i, v) in voices.iter().enumerate() {
-        if let Ok(s) = env.new_string(v) {
-            let _ = env.set_object_array_element(&arr, i as i32, s);
-        }
-    }
-    arr
+    vec_to_jstring_array(&mut env, &voices)
 }
 
 #[unsafe(no_mangle)]
@@ -344,7 +508,12 @@ pub extern "system" fn Java_jp_poi_chibitts_NativeTts_nativeSynthesize(
         return 0;
     }
 
-    let voice = (voice_idx.max(0) as usize).min(engine.tts.config.voices.len().saturating_sub(1));
+    let Ok(tts_guard) = engine.tts.read() else {
+        return -1;
+    };
+    let tts = &tts_guard.model;
+
+    let voice = (voice_idx.max(0) as usize).min(tts.config.voices.len().saturating_sub(1));
     let options = Options {
         voice,
         speed: speed.clamp(0.25, 4.0),
@@ -353,7 +522,7 @@ pub extern "system" fn Java_jp_poi_chibitts_NativeTts_nativeSynthesize(
         seed: 42,
     };
 
-    let sr = engine.tts.config.sample_rate as usize;
+    let sr = tts.config.sample_rate as usize;
     let sentence_pause = vec![0.0f32; sr * (sentence_pause_ms.clamp(0, 1000) as usize) / 1000];
     let comma_pause = vec![0.0f32; sr * (comma_pause_ms.clamp(0, 500) as usize) / 1000];
     let gain = gain.clamp(0.2, 3.0);
@@ -372,7 +541,7 @@ pub extern "system" fn Java_jp_poi_chibitts_NativeTts_nativeSynthesize(
             if is_cancelled(engine, epoch) {
                 return 1;
             }
-            let audio = match synth_piece(engine, sub, &options, epoch, 0) {
+            let audio = match synth_piece(engine, tts, sub, &options, epoch, 0) {
                 Ok(a) => a,
                 Err(_) => {
                     had_error = true;
