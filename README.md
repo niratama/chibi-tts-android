@@ -14,7 +14,9 @@ Android の標準 `TextToSpeechService` として動作する、完全オフラ�
 * **想定動作環境**: Android 9（API 28）以降・64-bit ARM（`arm64-v8a`）端末
   * ネイティブコードは ARMv8.0-A 標準 NEON（`vfmaq_f32`）のみでビルドしているため、Cortex-A53 以降の一般的な ARM64 Android 端末全般で動作する構成です。
   * 32-bit のみ（`armeabi-v7a`）の端末および x86_64 エミュレータは非対応です。
-* **動作検証済み**: **初代 Unihertz Atom（Android 9 / MediaTek Helio P23 / Cortex-A53 ×8）のみ**。他の Android 端末での実機検証は未実施です。
+* **動作検証済み**:
+  * **初代 Unihertz Atom**（Android 9 / API 28 / MediaTek Helio P23 / Cortex-A53 ×8）
+  * **Pixel 9 Pro Fold**（Android 17 / API 37 / Google Tensor G4）
 
 ## ビルドとインストール
 必要なツール:
@@ -109,4 +111,16 @@ Unihertz 端末の **アプリブロッカー** が有効なままだと、バ�
 | **C: 4 スレッド＋長文読点分割（既定）** | **783 ms** | **8,311 ms** | **6.7 倍高速** |
 
 ※ `total` は `SynthesisCallback.audioAvailable()` の再生待機時間を含みます。読点分割により発声開始が早まることに加え、長文一括での Transformer $O(N^2)$ 計算が分割で抑えられるため完了までの総時間も大幅に短縮されます。
+
+### 4. Pixel 9 Pro Fold（Android 17 / Tensor G4）実測（`int8` + `int8`・1 スレッド・0.2.0 ボコーダ適用後）
+
+同じ APK / ARMv8.0 NEON バイナリを Pixel 9 Pro Fold で計測した結果（モデルロード `yomi` 98.7 ms / `tts` 15.0 ms）：
+
+| 発話 | yomi | tts | 合計 | 音声長 | RTF (全体) | Atom 比 |
+|---|---:|---:|---:|---:|---:|---:|
+| `[0]` 短文 | 33.1 ms | 52.5 ms | 85.6 ms | 1.67 s | **0.051** | 7.2× |
+| `[1]` 中文 | 28.0 ms | 62.8 ms | 90.9 ms | 2.71 s | **0.034** | 11.6× |
+| `[2]` 2 文一括（長） | 37.8 ms | 146.9 ms | 184.7 ms | 5.96 s | **0.031** | 17.6× |
+| `[3]` 2 文一括（中） | 29.8 ms | 91.6 ms | 121.4 ms | 4.12 s | **0.029** | 17.6× |
+| **合計（14.46 s）** | **128.7 ms** | **353.8 ms** | **482.5 ms** | **14.46 s** | **0.033 (30.0×)** | **14.6×** |
 
