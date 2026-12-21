@@ -7,7 +7,8 @@ use chibi_core::weights::Weights;
 use crate::config::Config;
 use crate::layout;
 use crate::ops::{convolve, depthwise, kernels, softmax, transposed};
-use crate::signal::{Fft, edge_gain, filter, gaussian, phase_field, pulse_train};
+use crate::fft::Fft;
+use crate::signal::{edge_gain, filter, gaussian, phase_field, pulse_train};
 
 /// Taps of the duration predictor's convolutions.
 const TAPS: usize = 3;
