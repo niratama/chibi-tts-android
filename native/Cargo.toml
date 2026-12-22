@@ -8,9 +8,14 @@ publish.workspace = true
 name = "chibitts"
 crate-type = ["cdylib"]
 
+[features]
+default = []
+lexibit = []
+
 [dependencies]
 chibi-core.workspace = true
 chibi-tts.workspace = true
 chibi-yomi.workspace = true
 jni = "0.21"
+serde_json.workspace = true
 unicode-normalization = "0.1"

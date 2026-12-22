@@ -47,6 +47,7 @@ dependencies = [
  "chibi-tts",
  "chibi-yomi",
  "jni",
+ "serde_json",
  "unicode-normalization",
 ]
 

@@ -1,4 +1,5 @@
 mod frontend;
+mod lexibit;
 
 use std::alloc::{alloc, dealloc, Layout};
 use std::fs::File;
@@ -158,37 +159,80 @@ fn synth_piece(
     tts: &TtsModel<'_>,
     piece: &str,
     options: &Options,
+    use_lexibit: bool,
     epoch: u64,
     depth: usize,
 ) -> Result<Vec<f32>, String> {
     if is_cancelled(engine, epoch) {
         return Ok(Vec::new());
     }
-    let text = engine.words.substitute(&frontend::finished(piece));
-    let yomi_out = match engine.yomi.read(&text) {
-        Ok(o) => o,
-        Err(_) if depth < 4 => {
-            let sub = frontend::shorter(piece);
-            if sub.is_empty() {
-                return Ok(Vec::new());
-            }
-            let mut out = Vec::new();
-            for s in sub {
-                if is_cancelled(engine, epoch) {
+    let finished_piece = frontend::finished(piece);
+    let l1 = if use_lexibit && lexibit::is_initialized() {
+        match lexibit::read_to_layer1(&finished_piece) {
+            Ok(Some(l)) => l,
+            Ok(None) => return Ok(Vec::new()),
+            Err(_) if depth < 4 => {
+                let sub = frontend::shorter(piece);
+                if sub.is_empty() {
                     return Ok(Vec::new());
                 }
-                out.extend_from_slice(&synth_piece(engine, tts, &s, options, epoch, depth + 1)?);
+                let mut out = Vec::new();
+                for s in sub {
+                    if is_cancelled(engine, epoch) {
+                        return Ok(Vec::new());
+                    }
+                    out.extend_from_slice(&synth_piece(
+                        engine,
+                        tts,
+                        &s,
+                        options,
+                        use_lexibit,
+                        epoch,
+                        depth + 1,
+                    )?);
+                }
+                return Ok(out);
             }
-            return Ok(out);
+            Err(e) => return Err(e),
         }
-        Err(e) => return Err(e),
+    } else {
+        let text = engine.words.substitute(&finished_piece);
+        let yomi_out = match engine.yomi.read(&text) {
+            Ok(o) => o,
+            Err(_) if depth < 4 => {
+                let sub = frontend::shorter(piece);
+                if sub.is_empty() {
+                    return Ok(Vec::new());
+                }
+                let mut out = Vec::new();
+                for s in sub {
+                    if is_cancelled(engine, epoch) {
+                        return Ok(Vec::new());
+                    }
+                    out.extend_from_slice(&synth_piece(
+                        engine,
+                        tts,
+                        &s,
+                        options,
+                        use_lexibit,
+                        epoch,
+                        depth + 1,
+                    )?);
+                }
+                return Ok(out);
+            }
+            Err(e) => return Err(e),
+        };
+        if is_cancelled(engine, epoch) {
+            return Ok(Vec::new());
+        }
+        layer1(&text, &yomi_out.tokens, &yomi_out.long)?
     };
 
     if is_cancelled(engine, epoch) {
         return Ok(Vec::new());
     }
 
-    let l1 = layer1(&text, &yomi_out.tokens, &yomi_out.long)?;
     let Some((ids, stress)) = frontend::from_layer1(
         &l1.symbols,
         &l1.pitch,
@@ -206,7 +250,15 @@ fn synth_piece(
                 if is_cancelled(engine, epoch) {
                     return Ok(Vec::new());
                 }
-                out.extend_from_slice(&synth_piece(engine, tts, &s, options, epoch, depth + 1)?);
+                out.extend_from_slice(&synth_piece(
+                    engine,
+                    tts,
+                    &s,
+                    options,
+                    use_lexibit,
+                    epoch,
+                    depth + 1,
+                )?);
             }
             return Ok(out);
         }
@@ -324,6 +376,33 @@ pub extern "system" fn Java_jp_poi_chibitts_NativeTts_nativeInitFromFds(
     match init_engine_from_buffers(&yomi_raw, &words_raw, &tts_raw, "builtin".to_string()) {
         Ok(_) => 0,
         Err(_) => -4,
+    }
+}
+
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_jp_poi_chibitts_NativeTts_nativeInitLexibitFromFds(
+    _env: JNIEnv,
+    _class: JClass,
+    lex_fd: jint,
+    lex_offset: jlong,
+    lex_len: jlong,
+    model_fd: jint,
+    model_offset: jlong,
+    model_len: jlong,
+) -> jint {
+    if lexibit::is_initialized() {
+        return 0;
+    }
+    let Ok(lex_raw) = read_fd_slice(lex_fd, lex_offset, lex_len) else {
+        return -1;
+    };
+    let Ok(model_raw) = read_fd_slice(model_fd, model_offset, model_len) else {
+        return -2;
+    };
+    match lexibit::init(&lex_raw, &model_raw) {
+        Ok(()) => 0,
+        Err(_) => -3,
     }
 }
 
@@ -486,6 +565,7 @@ pub extern "system" fn Java_jp_poi_chibitts_NativeTts_nativeSynthesize(
     sentence_pause_ms: jint,
     comma_pause_ms: jint,
     gain: jfloat,
+    use_lexibit: jboolean,
     callback: JObject,
 ) -> jint {
     let Some(engine) = ENGINE.get() else {
@@ -502,7 +582,12 @@ pub extern "system" fn Java_jp_poi_chibitts_NativeTts_nativeSynthesize(
         Ok(dict) => dict.apply(&normalized),
         Err(_) => normalized,
     };
-    let speech_text = frontend::normalize_for_speech(&replaced);
+    let want_lexibit = use_lexibit != 0 && lexibit::is_initialized();
+    let speech_text = if want_lexibit {
+        frontend::strip_markdown_for_speech(&replaced)
+    } else {
+        frontend::normalize_for_speech(&replaced)
+    };
     let parts = frontend::sentences(&speech_text);
     if parts.is_empty() {
         return 0;
@@ -541,7 +626,7 @@ pub extern "system" fn Java_jp_poi_chibitts_NativeTts_nativeSynthesize(
             if is_cancelled(engine, epoch) {
                 return 1;
             }
-            let audio = match synth_piece(engine, tts, sub, &options, epoch, 0) {
+            let audio = match synth_piece(engine, tts, sub, &options, want_lexibit, epoch, 0) {
                 Ok(a) => a,
                 Err(_) => {
                     had_error = true;

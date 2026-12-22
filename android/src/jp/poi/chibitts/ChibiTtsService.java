@@ -26,6 +26,9 @@ public class ChibiTtsService extends TextToSpeechService {
     private static final String TAG = "ChibiTtsService";
     public static final String PREFS_NAME = "chibi_tts_prefs";
     public static final String KEY_DEFAULT_VOICE = "default_voice";
+    public static final String KEY_READER = "reader_engine";
+    public static final String READER_LEXIBIT = "lexibit";
+    public static final String READER_CHIBI = "chibi";
     public static final String KEY_PERF_MODE = "perf_mode";
     public static final String KEY_PITCH_RANGE = "pitch_range";
     public static final String KEY_SENTENCE_PAUSE_MS = "sentence_pause_ms";
@@ -47,8 +50,11 @@ public class ChibiTtsService extends TextToSpeechService {
         "words.tsv",
         "chibi-tts-int8.gguf"
     };
+    private static final String LEXIBIT_DICT_ASSET = "models/lexibit/dictionary.lyx";
+    private static final String LEXIBIT_MODEL_ASSET = "models/lexibit/lexibit-yomi-fast.lbq";
 
     private volatile boolean initialized = false;
+    private volatile boolean lexibitInitialized = false;
     private volatile long loadedCustomDictMtime = -1L;
     private volatile long catalogStamp = -1L;
     private volatile String currentVoice = VOICE_PREFIX + "mio";
@@ -93,10 +99,42 @@ public class ChibiTtsService extends TextToSpeechService {
             initialized = true;
             reloadCustomDictIfChanged();
             refreshCatalogIfChanged();
-            Log.i(TAG, "Initialized chibi-tts: sr=" + sampleRate + " totalVoices=" + catalog.size());
+            if (READER_LEXIBIT.equals(prefs.getString(KEY_READER, READER_LEXIBIT))) {
+                ensureLexibitInitialized();
+            }
+            Log.i(TAG, "Initialized chibi-tts: sr=" + sampleRate + " totalVoices=" + catalog.size()
+                + " lexibit=" + lexibitInitialized);
             return true;
         } catch (Throwable t) {
             Log.e(TAG, "Init error", t);
+            return false;
+        }
+    }
+
+    private synchronized boolean ensureLexibitInitialized() {
+        if (lexibitInitialized) {
+            return true;
+        }
+        long t0 = System.nanoTime();
+        try {
+            AssetManager assets = getAssets();
+            try (AssetFileDescriptor dictAfd = assets.openFd(LEXIBIT_DICT_ASSET);
+                 AssetFileDescriptor modelAfd = assets.openFd(LEXIBIT_MODEL_ASSET)) {
+                int rc = NativeTts.nativeInitLexibitFromFds(
+                    dictAfd.getParcelFileDescriptor().getFd(), dictAfd.getStartOffset(), dictAfd.getLength(),
+                    modelAfd.getParcelFileDescriptor().getFd(), modelAfd.getStartOffset(), modelAfd.getLength()
+                );
+                if (rc != 0) {
+                    Log.e(TAG, "nativeInitLexibitFromFds failed: rc=" + rc);
+                    return false;
+                }
+            }
+            lexibitInitialized = true;
+            long ms = (System.nanoTime() - t0) / 1_000_000L;
+            Log.i(TAG, "Initialized lexibit-yomi (wasm2c) in " + ms + " ms");
+            return true;
+        } catch (Throwable t) {
+            Log.e(TAG, "LexiBit init error", t);
             return false;
         }
     }
@@ -315,6 +353,8 @@ public class ChibiTtsService extends TextToSpeechService {
 
         reloadCustomDictIfChanged();
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        String reader = prefs.getString(KEY_READER, READER_LEXIBIT);
+        boolean useLexibit = READER_LEXIBIT.equals(reader) && ensureLexibitInitialized();
         String mode = prefs.getString(KEY_PERF_MODE, MODE_4T_COMMA);
         int threads = MODE_1T.equals(mode) ? 1 : 4;
         boolean commaSplit = MODE_4T_COMMA.equals(mode);
@@ -345,6 +385,7 @@ public class ChibiTtsService extends TextToSpeechService {
             sentencePauseMs,
             commaPauseMs,
             gain,
+            useLexibit,
             pcm -> {
                 if (firstChunkMs[0] < 0) {
                     firstChunkMs[0] = (System.nanoTime() - startNs) / 1_000_000L;
@@ -362,12 +403,14 @@ public class ChibiTtsService extends TextToSpeechService {
         );
 
         long totalMs = (System.nanoTime() - startNs) / 1_000_000L;
+        String readerTag = useLexibit ? "lexibit" : "chibi";
         if (rc < 0) {
-            Log.w(TAG, "nativeSynthesize failed: rc=" + rc + " voice=" + entry.voiceName + " mode=" + mode + " len=" + text.length());
+            Log.w(TAG, "nativeSynthesize failed: rc=" + rc + " voice=" + entry.voiceName
+                + " reader=" + readerTag + " mode=" + mode + " len=" + text.length());
             callback.error();
         } else {
-            Log.i(TAG, "synth voice=" + entry.voiceName + " mode=" + mode + " len=" + text.length()
-                + " ttfa=" + firstChunkMs[0] + "ms total=" + totalMs + "ms rc=" + rc);
+            Log.i(TAG, "synth voice=" + entry.voiceName + " reader=" + readerTag + " mode=" + mode
+                + " len=" + text.length() + " ttfa=" + firstChunkMs[0] + "ms total=" + totalMs + "ms rc=" + rc);
             callback.done();
         }
     }

@@ -8,8 +8,22 @@ This project includes modified code from:
   and optional multi-threaded linear_rows worker pool in
   third_party/chibi-runtime/crates/core/src/linear.rs.
 
-Model weights and dictionary (fetched via fetch-models.sh):
+Model weights and dictionaries (fetched via fetch-models.sh):
 - simulacra-inc/chibi-tts (Apache License 2.0)
   https://huggingface.co/simulacra-inc/chibi-tts
 - simulacra-inc/chibi-yomi (Apache License 2.0)
   https://huggingface.co/simulacra-inc/chibi-yomi
+- sizumita/lexibit-yomi
+  https://huggingface.co/sizumita/lexibit-yomi
+  - Runtime (lexibit.wasm, bridge.mjs): Apache License 2.0
+    (native/src/lexibit.rs is a Rust port of bridge.mjs)
+  - Model weights and dictionary (lexibit-yomi-fast.lbq, dictionary.lyx):
+    Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0)
+    See models/lexibit/NOTICE.txt (bundled in APK assets/models/lexibit/NOTICE.txt)
+    for UniDic / IPAdic / accent dictionary attributions.
+
+Build-time dependencies linked into libchibitts.so:
+- WABT wasm2c runtime (Apache License 2.0)
+  https://github.com/WebAssembly/wabt
+- SIMDe (MIT License)
+  https://github.com/simd-everywhere/simde

@@ -313,27 +313,40 @@ pub fn split_long_comma(text: &str, threshold: usize) -> Vec<String> {
     vec![text.to_string()]
 }
 
+fn strip_markdown_line(raw_line: &str) -> String {
+    let mut line = raw_line.trim_end_matches('\r').trim_start();
+    // Strip Markdown headings (# ## ### ...)
+    if line.starts_with('#') {
+        let trimmed = line.trim_start_matches('#');
+        if trimmed.starts_with(' ') || trimmed.starts_with('\t') {
+            line = trimmed.trim_start();
+        }
+    }
+    // Strip Markdown bullet markers at line start (- , * , + , • )
+    for prefix in ["- ", "* ", "+ ", "• "] {
+        if let Some(rest) = line.strip_prefix(prefix) {
+            line = rest.trim_start();
+            break;
+        }
+    }
+    strip_inline_markdown(line)
+}
+
+/// Strip Markdown decorations only (for engines like LexiBit-Yomi that handle
+/// times, dates, ranges, and fractions natively).
+pub fn strip_markdown_for_speech(text: &str) -> String {
+    text.split('\n')
+        .map(strip_markdown_line)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Normalize Markdown decorations, time expressions (`H:MM`), numeric/time ranges (`〜`),
 /// and ISO/slash dates (`YYYY/MM/DD`, `YYYY-MM-DD`) into natural Japanese before `chibi-yomi`.
 pub fn normalize_for_speech(text: &str) -> String {
     let mut lines_out: Vec<String> = Vec::new();
     for raw_line in text.split('\n') {
-        let mut line = raw_line.trim_end_matches('\r').trim_start();
-        // Strip Markdown headings (# ## ### ...)
-        if line.starts_with('#') {
-            let trimmed = line.trim_start_matches('#');
-            if trimmed.starts_with(' ') || trimmed.starts_with('\t') {
-                line = trimmed.trim_start();
-            }
-        }
-        // Strip Markdown bullet markers at line start (- , * , + , • )
-        for prefix in ["- ", "* ", "+ ", "• "] {
-            if let Some(rest) = line.strip_prefix(prefix) {
-                line = rest.trim_start();
-                break;
-            }
-        }
-        let cleaned = strip_inline_markdown(line);
+        let cleaned = strip_markdown_line(raw_line);
         let dated = normalize_dates(&cleaned);
         let timed = normalize_times(&dated);
         let ranged = normalize_ranges(&timed);

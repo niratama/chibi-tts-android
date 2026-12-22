@@ -58,6 +58,15 @@ public class SettingsActivity extends Activity {
     private static final String[] GAIN_LABELS = { "0.80x", "1.00x (既定)", "1.25x", "1.50x", "1.80x" };
     private static final float[] GAIN_VALUES = { 0.8f, 1.0f, 1.25f, 1.5f, 1.8f };
 
+    private static final String[] READER_LABELS = {
+        "LexiBit-Yomi (高速・高精度・既定)",
+        "chibi-yomi (従来)"
+    };
+    private static final String[] READER_VALUES = {
+        ChibiTtsService.READER_LEXIBIT,
+        ChibiTtsService.READER_CHIBI
+    };
+
     private static final String[] MODE_LABELS = {
         "A: 1スレッド (句点のみ)",
         "B: 4スレッド (句点のみ)",
@@ -453,6 +462,7 @@ public class SettingsActivity extends Activity {
 
     public static class MainPrefsFragment extends PreferenceFragment {
         private Preference pVoice;
+        private Preference pReader;
         private Preference pManageModels;
         private Preference pPitchRange;
         private Preference pSentencePause;
@@ -497,6 +507,24 @@ public class SettingsActivity extends Activity {
                 return true;
             });
             catVoice.addPreference(pVoice);
+
+            pReader = new Preference(act);
+            pReader.setTitle("読みエンジン");
+            pReader.setOnPreferenceClickListener(p -> {
+                String cur = act.prefs().getString(ChibiTtsService.KEY_READER, ChibiTtsService.READER_LEXIBIT);
+                int checked = ChibiTtsService.READER_CHIBI.equals(cur) ? 1 : 0;
+                new AlertDialog.Builder(act)
+                    .setTitle("読みエンジン")
+                    .setSingleChoiceItems(READER_LABELS, checked, (d, which) -> {
+                        act.prefs().edit().putString(ChibiTtsService.KEY_READER, READER_VALUES[which]).apply();
+                        refresh();
+                        d.dismiss();
+                    })
+                    .setNegativeButton("キャンセル", null)
+                    .show();
+                return true;
+            });
+            catVoice.addPreference(pReader);
 
             Preference pSample = new Preference(act);
             pSample.setTitle("サンプルを再生");
@@ -709,6 +737,9 @@ public class SettingsActivity extends Activity {
                 }
             }
             pVoice.setSummary(voiceLabel);
+
+            String reader = p.getString(ChibiTtsService.KEY_READER, ChibiTtsService.READER_LEXIBIT);
+            pReader.setSummary(ChibiTtsService.READER_CHIBI.equals(reader) ? READER_LABELS[1] : READER_LABELS[0]);
 
             List<VoiceCatalog.ModelInfo> extModels = VoiceCatalog.listExternalModels(act);
             pManageModels.setSummary("現在 " + extModels.size() + " 個の外部モデル（全 " + entries.size() + " 話者）");

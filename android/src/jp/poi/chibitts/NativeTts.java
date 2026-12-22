@@ -15,6 +15,10 @@ public final class NativeTts {
         int wordsFd, long wordsOffset, long wordsLen,
         int ttsFd, long ttsOffset, long ttsLen
     );
+    public static native int nativeInitLexibitFromFds(
+        int lexFd, long lexOffset, long lexLen,
+        int modelFd, long modelOffset, long modelLen
+    );
     public static native String[] nativeInspectTtsFile(String path);
     public static native int nativeLoadTtsFile(String path);
     public static native int nativeLoadTtsFromFd(int ttsFd, long ttsOffset, long ttsLen);
@@ -33,6 +37,7 @@ public final class NativeTts {
         int sentencePauseMs,
         int commaPauseMs,
         float gain,
+        boolean useLexibit,
         AudioCallback callback
     );
 }
