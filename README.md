@@ -25,8 +25,8 @@ Android の標準 `TextToSpeechService` として動作する、完全オフラ�
 * Android NDK r27（`~/tools/android-ndk-r27`）
 * Android SDK platform 34 / build-tools 34.0.0（`~/tools/android-sdk`）
 * JDK 17（`javac`, `keytool`）
-* WABT `wasm2c`（`~/tools/wabt`、`WABT_HOME` で変更可）
-* SIMDe ヘッダ（`~/tools/simde`、`SIMDE_HOME` で変更可）
+* WABT `wasm2c`（[WebAssembly/wabt](https://github.com/WebAssembly/wabt)、`~/tools/wabt`、`WABT_HOME` で変更可）
+* SIMDe ヘッダ（[simd-everywhere/simde](https://github.com/simd-everywhere/simde)、`~/tools/simde`、`SIMDE_HOME` で変更可）
 
 ```sh
 ./fetch-models.sh
@@ -148,4 +148,19 @@ Unihertz 端末の **アプリブロッカー** が有効なままだと、バ�
 | **`LexiBit-Yomi` (`wasm2c` NEON)** | **230.1 ms** | **1.05 ms** | **1.54 ms** | **2.04 ms** | **1.79 ms** | **6.42 ms** | **20.0×** | **1.16 ms** | **1.50 ms** | **1.51 ms** |
 
 `wasm2c` + SIMDe により、Atom・Pixel のどちらでも `wasmi` 比 **約 11 倍**、`chibi-yomi` 比 **約 20 倍** の読み変換速度を達成しています（`wasm2c` 時の Wasm 線形メモリ使用量は約 25.8 MB）。初回ロードは `ChibiTtsService.onCreate()` 時に 1 度だけ実行されるため、実際の発話時は 1 文あたり Atom で約 15 ms、Pixel で約 1.5 ms のオーバーヘッドに収まります。
+
+## 関連リポジトリ・クレジット
+
+本アプリは以下のオープンソースプロジェクト・モデル・ツールを利用・参考にしています（詳細な帰属表記は [NOTICE](NOTICE) および APK 内の `assets/models/lexibit/NOTICE.txt` を参照）。
+
+| プロジェクト / リソース | 用途 | ライセンス |
+|---|---|---|
+| [simulacra-inc/chibi-runtime](https://github.com/simulacra-inc/chibi-runtime) | TTS・読み上げ推論ランタイム本体（ARM64 NEON 最適化・マルチスレッド対応を追加） | Apache-2.0 |
+| [simulacra-inc/chibi-tts](https://huggingface.co/simulacra-inc/chibi-tts) | 内蔵音声合成モデル（`chibi-tts-int8.gguf`、`yamato` / `mio`） | Apache-2.0 |
+| [simulacra-inc/chibi-yomi](https://huggingface.co/simulacra-inc/chibi-yomi) | 従来読みエンジン用モデル・辞書（`chibi-yomi-int8.gguf`, `words.tsv`） | Apache-2.0 |
+| [sizumita/lexibit-yomi](https://huggingface.co/sizumita/lexibit-yomi) | 既定読みエンジン（`lexibit.wasm`, `bridge.mjs` を Rust 移植、`dictionary.lyx`, `lexibit-yomi-fast.lbq`） | ランタイム: Apache-2.0 / 辞書・モデル: CC BY-SA 4.0 |
+| [WebAssembly/wabt](https://github.com/WebAssembly/wabt) (`wasm2c`) | `lexibit.wasm` のネイティブ C コード変換・ランタイム | Apache-2.0 |
+| [simd-everywhere/simde](https://github.com/simd-everywhere/simde) | Wasm SIMD128 → ARM64 NEON ヘッダ変換 | MIT |
+| [chibi-tts / chibi-yomi 解説記事](https://nyosegawa.com/posts/chibi-tts-and-chibi-yomi/) | アーキテクチャ・量子化・設計の参考資料 | — |
+| [imaminet/chibi-tts-mimi](https://github.com/imaminet/chibi-tts-mimi) 等のコミュニティ製 `.gguf` | 外部音声モデル取り込み機能の検証対象例 | 各モデル配布元に準拠 |
 

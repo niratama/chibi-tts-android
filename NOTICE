@@ -20,7 +20,9 @@ Model weights and dictionaries (fetched via fetch-models.sh):
   - Model weights and dictionary (lexibit-yomi-fast.lbq, dictionary.lyx):
     Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0)
     See models/lexibit/NOTICE.txt (bundled in APK assets/models/lexibit/NOTICE.txt)
-    for UniDic / IPAdic / accent dictionary attributions.
+    for Open JTalk / NAIST-jdic, SudachiDict, CMUdict, FrequencyWords,
+    BabelStone IDS, JSUT-label, KWDLC, KWAC, ROHAN4600, and Wikimedia
+    Japanese Wikipedia attributions.
 
 Build-time dependencies linked into libchibitts.so:
 - WABT wasm2c runtime (Apache License 2.0)
