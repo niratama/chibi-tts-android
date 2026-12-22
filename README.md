@@ -171,4 +171,5 @@ Unihertz 端末の **アプリブロッカー** が有効なままだと、バ�
 * [BOOTH: chibi-tts 用モデル（oneesan / sasayaki 等）](https://booth.pm/ja/items/9443157)
 * [pipolll/chibi-tts-shitora](https://huggingface.co/pipolll/chibi-tts-shitora)
 * [tlano/chibi-tts-torano](https://huggingface.co/tlano/chibi-tts-torano)（配布元は `safetensors` 形式のため、GGUF へ変換して読み込み確認）
+* [AILogDev/chibi-tts-ailog](https://huggingface.co/AILogDev/chibi-tts-ailog)（配布元は `safetensors` 形式のため、GGUF へ変換して読み込み確認）
 
