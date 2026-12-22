@@ -41,6 +41,8 @@ public class SettingsActivity extends Activity {
     private static final int REQ_OPEN_MODEL = 1002;
     private static final String KEY_TEST_TEXT = "last_test_text";
 
+    private static final String VOICE_PREVIEW_SAMPLE =
+        "こんにちは、今日はいい天気ですね。";
     private static final String SHORT_SAMPLE =
         "今日はいい天気ですね。ちびティーティーエスで読み上げています。";
     private static final String LONG_SAMPLE =
@@ -192,6 +194,11 @@ public class SettingsActivity extends Activity {
     }
 
     void speakText(String text, String tag) {
+        String fullName = prefs().getString(ChibiTtsService.KEY_DEFAULT_VOICE, ChibiTtsService.VOICE_PREFIX + "mio");
+        speakTextWithVoice(text, tag, fullName);
+    }
+
+    void speakTextWithVoice(String text, String tag, String voiceName) {
         if (!ttsReady || tts == null) {
             Toast.makeText(this, "エンジン初期化中です", Toast.LENGTH_SHORT).show();
             return;
@@ -200,10 +207,9 @@ public class SettingsActivity extends Activity {
             Toast.makeText(this, "テキストが空です", Toast.LENGTH_SHORT).show();
             return;
         }
-        String fullName = prefs().getString(ChibiTtsService.KEY_DEFAULT_VOICE, ChibiTtsService.VOICE_PREFIX + "mio");
-        if (tts.getVoices() != null) {
+        if (voiceName != null && tts.getVoices() != null) {
             for (Voice v : tts.getVoices()) {
-                if (fullName.equals(v.getName())) {
+                if (voiceName.equals(v.getName())) {
                     tts.setVoice(v);
                     break;
                 }
@@ -212,6 +218,12 @@ public class SettingsActivity extends Activity {
         speakStartNs = System.nanoTime();
         updateStatus("合成中 (" + tag + ")...");
         tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, tag);
+    }
+
+    void stopSpeaking() {
+        if (tts != null) {
+            tts.stop();
+        }
     }
 
     void speakSample(boolean longText) {
@@ -495,15 +507,25 @@ public class SettingsActivity extends Activity {
                         checked = i;
                     }
                 }
-                new AlertDialog.Builder(act)
-                    .setTitle("既定の話者")
+                final int[] selected = new int[] { checked };
+                AlertDialog dialog = new AlertDialog.Builder(act)
+                    .setTitle("既定の話者（タップで試聴）")
                     .setSingleChoiceItems(labels, checked, (d, which) -> {
-                        act.prefs().edit().putString(ChibiTtsService.KEY_DEFAULT_VOICE, entries.get(which).voiceName).apply();
-                        refresh();
-                        d.dismiss();
+                        selected[0] = which;
+                        act.speakTextWithVoice(VOICE_PREVIEW_SAMPLE, "preview", entries.get(which).voiceName);
                     })
-                    .setNegativeButton("キャンセル", null)
-                    .show();
+                    .setPositiveButton("決定", (d, w) -> {
+                        act.prefs().edit().putString(ChibiTtsService.KEY_DEFAULT_VOICE, entries.get(selected[0]).voiceName).apply();
+                        refresh();
+                    })
+                    .setNeutralButton("試聴", null)
+                    .setNegativeButton("キャンセル", (d, w) -> act.stopSpeaking())
+                    .setOnCancelListener(d -> act.stopSpeaking())
+                    .create();
+                dialog.setOnShowListener(d -> dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v ->
+                    act.speakTextWithVoice(VOICE_PREVIEW_SAMPLE, "preview", entries.get(selected[0]).voiceName)
+                ));
+                dialog.show();
                 return true;
             });
             catVoice.addPreference(pVoice);
