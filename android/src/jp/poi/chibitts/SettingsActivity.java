@@ -42,7 +42,7 @@ public class SettingsActivity extends Activity {
     private static final String KEY_TEST_TEXT = "last_test_text";
 
     private static final String VOICE_PREVIEW_SAMPLE =
-        "こんにちは、今日はいい天気ですね。";
+        "こんにちは。今日はいい天気ですね。";
     private static final String SHORT_SAMPLE =
         "今日はいい天気ですね。ちびティーティーエスで読み上げています。";
     private static final String LONG_SAMPLE =
