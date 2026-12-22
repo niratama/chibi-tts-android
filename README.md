@@ -162,5 +162,13 @@ Unihertz 端末の **アプリブロッカー** が有効なままだと、バ�
 | [WebAssembly/wabt](https://github.com/WebAssembly/wabt) (`wasm2c`) | `lexibit.wasm` のネイティブ C コード変換・ランタイム | Apache-2.0 |
 | [simd-everywhere/simde](https://github.com/simd-everywhere/simde) | Wasm SIMD128 → ARM64 NEON ヘッダ変換 | MIT |
 | [chibi-tts / chibi-yomi 解説記事](https://nyosegawa.com/posts/chibi-tts-and-chibi-yomi/) | アーキテクチャ・量子化・設計の参考資料 | — |
-| [imaminet/chibi-tts-mimi](https://github.com/imaminet/chibi-tts-mimi) 等のコミュニティ製 `.gguf` | 外部音声モデル取り込み機能の検証対象例 | 各モデル配布元に準拠 |
+
+### 動作確認済みの外部音声モデル（`.gguf` 取り込み）
+
+本アプリの「音声モデルを追加 (`.gguf`)」機能で動作確認したコミュニティ製 `chibi-tts` モデル（各モデルのライセンス・利用規約は配布元ページに従ってください）：
+
+* [imaminet/chibi-tts-mimi](https://github.com/imaminet/chibi-tts-mimi)（GitHub 内に Hugging Face へのリンクあり）
+* [BOOTH: chibi-tts 用モデル（oneesan / sasayaki 等）](https://booth.pm/ja/items/9443157)
+* [pipolll/chibi-tts-shitora](https://huggingface.co/pipolll/chibi-tts-shitora)
+* [tlano/chibi-tts-torano](https://huggingface.co/tlano/chibi-tts-torano)（配布元は `safetensors` 形式のため、GGUF へ変換して読み込み確認）
 
