@@ -68,6 +68,7 @@ Unihertz 端末の **アプリブロッカー** が有効なままだと、バ�
 * **固有名詞・略語のカスタム辞書**（キーボード入力不要）:
   * 1 行 1 語、`単語<TAB>読み`（または `単語,読み`、`#` コメント可）の UTF-8 テキストを用意し、設定画面の **「辞書TSVをファイルから取込」**（SAF ファイルピッカー）または **「辞書をクリップボードから取込」** で読み込みます。
   * 漢字の固有名詞・2〜3 文字の英字略語（`PTT`, `BLE` 等）・英単語に対応（最長一致、英字のみキーは語境界チェック付き）。
+  * `chibi-yomi` 選択時は、カタカナ＋アクセント記号 `'` 付き（例：`深津<TAB>フカ'ツ`、`桜<TAB>'サクラ`）の指定で読みとアクセントをモデル内でネイティブに上書きできます（`LexiBit-Yomi` 選択時は `'` を除いたカタカナ置換にフォールバック）。
 
 ### ビルド時に変えられるもの
 * **量子化（`int8` / `int4`）**: 既定は `int8`（APK 約 17 MB）。容量を優先したい場合は `fetch-models.sh` / `build.sh` / `ChibiTtsService.java` を `int4` に変更することで APK 約 11 MB に縮小可能
@@ -155,7 +156,7 @@ Unihertz 端末の **アプリブロッカー** が有効なままだと、バ�
 
 | プロジェクト / リソース | 用途 | ライセンス |
 |---|---|---|
-| [simulacra-inc/chibi-runtime](https://github.com/simulacra-inc/chibi-runtime) | TTS・読み上げ推論ランタイム本体（ARM64 NEON 最適化・マルチスレッド対応を追加） | Apache-2.0 |
+| [simulacra-inc/chibi-runtime](https://github.com/simulacra-inc/chibi-runtime) | TTS・読み上げ推論ランタイム本体（v0.6.0 相当追従＋ARM64 NEON 最適化・マルチスレッド対応を追加） | Apache-2.0 |
 | [simulacra-inc/chibi-tts](https://huggingface.co/simulacra-inc/chibi-tts) | 内蔵音声合成モデル（`chibi-tts-int8.gguf`、`yamato` / `mio`） | Apache-2.0 |
 | [simulacra-inc/chibi-yomi](https://huggingface.co/simulacra-inc/chibi-yomi) | 従来読みエンジン用モデル・辞書（`chibi-yomi-int8.gguf`, `words.tsv`） | Apache-2.0 |
 | [sizumita/lexibit-yomi](https://huggingface.co/sizumita/lexibit-yomi) | 既定読みエンジン（`lexibit.wasm`, `bridge.mjs` を Rust 移植、`dictionary.lyx`, `lexibit-yomi-fast.lbq`） | ランタイム: Apache-2.0 / 辞書・モデル: CC BY-SA 4.0 |

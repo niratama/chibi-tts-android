@@ -123,9 +123,8 @@ fn init_engine_from_buffers(
     let yomi_file = chibi_core::gguf::read(yomi_bytes)?;
     let yomi = YomiModel::new(&yomi_file)?;
 
-    let mut words = Words::default();
     let tsv = std::str::from_utf8(words_raw).map_err(|e| format!("words utf8: {e}"))?;
-    words.load(tsv)?;
+    let words = Words::parse(tsv)?;
 
     let loaded_tts = LoadedTts::from_bytes(tts_raw, tts_key)?;
 
@@ -154,12 +153,16 @@ fn is_cancelled(engine: &Engine, epoch: u64) -> bool {
     engine.cancel_gen.load(Ordering::SeqCst) != epoch
 }
 
+const MAX_SPLIT_DEPTH: usize = 8;
+
+#[allow(clippy::too_many_arguments)]
 fn synth_piece(
     engine: &Engine,
     tts: &TtsModel<'_>,
     piece: &str,
     options: &Options,
     use_lexibit: bool,
+    yomi_given: &Words,
     epoch: u64,
     depth: usize,
 ) -> Result<Vec<f32>, String> {
@@ -171,7 +174,7 @@ fn synth_piece(
         match lexibit::read_to_layer1(&finished_piece) {
             Ok(Some(l)) => l,
             Ok(None) => return Ok(Vec::new()),
-            Err(_) if depth < 4 => {
+            Err(_) if depth < MAX_SPLIT_DEPTH => {
                 let sub = frontend::shorter(piece);
                 if sub.is_empty() {
                     return Ok(Vec::new());
@@ -187,6 +190,7 @@ fn synth_piece(
                         &s,
                         options,
                         use_lexibit,
+                        yomi_given,
                         epoch,
                         depth + 1,
                     )?);
@@ -196,10 +200,10 @@ fn synth_piece(
             Err(e) => return Err(e),
         }
     } else {
-        let text = engine.words.substitute(&finished_piece);
-        let yomi_out = match engine.yomi.read(&text) {
+        let (text, spans) = engine.words.find(&finished_piece, yomi_given);
+        let yomi_out = match engine.yomi.read(&text, &spans) {
             Ok(o) => o,
-            Err(_) if depth < 4 => {
+            Err(_) if depth < MAX_SPLIT_DEPTH => {
                 let sub = frontend::shorter(piece);
                 if sub.is_empty() {
                     return Ok(Vec::new());
@@ -215,6 +219,7 @@ fn synth_piece(
                         &s,
                         options,
                         use_lexibit,
+                        yomi_given,
                         epoch,
                         depth + 1,
                     )?);
@@ -242,7 +247,7 @@ fn synth_piece(
         return Ok(Vec::new());
     };
 
-    if ids.len() > tts.config.max_tokens && depth < 4 {
+    if ids.len() > tts.config.max_tokens && depth < MAX_SPLIT_DEPTH {
         let sub = frontend::shorter(piece);
         if !sub.is_empty() {
             let mut out = Vec::new();
@@ -256,6 +261,7 @@ fn synth_piece(
                     &s,
                     options,
                     use_lexibit,
+                    yomi_given,
                     epoch,
                     depth + 1,
                 )?);
@@ -268,7 +274,7 @@ fn synth_piece(
         return Ok(Vec::new());
     }
 
-    let out = tts.synthesize(&ids, &stress, options, None, None)?;
+    let out = tts.synthesize(&ids, &stress, options, None, None, Ok::<_, String>)?;
     Ok(out.audio)
 }
 
@@ -578,11 +584,17 @@ pub extern "system" fn Java_jp_poi_chibitts_NativeTts_nativeSynthesize(
     };
     let raw = jtext.to_str().unwrap_or("");
     let normalized: String = raw.nfkc().collect();
-    let replaced = match engine.custom_dict.read() {
-        Ok(dict) => dict.apply(&normalized),
-        Err(_) => normalized,
-    };
     let want_lexibit = use_lexibit != 0 && lexibit::is_initialized();
+    let (replaced, yomi_given) = match engine.custom_dict.read() {
+        Ok(dict) => {
+            if want_lexibit {
+                (dict.apply(&normalized), Words::default())
+            } else {
+                (dict.apply_for_yomi(&normalized), dict.yomi_words().clone())
+            }
+        }
+        Err(_) => (normalized, Words::default()),
+    };
     let speech_text = if want_lexibit {
         frontend::strip_markdown_for_speech(&replaced)
     } else {
@@ -626,7 +638,16 @@ pub extern "system" fn Java_jp_poi_chibitts_NativeTts_nativeSynthesize(
             if is_cancelled(engine, epoch) {
                 return 1;
             }
-            let audio = match synth_piece(engine, tts, sub, &options, want_lexibit, epoch, 0) {
+            let audio = match synth_piece(
+                engine,
+                tts,
+                sub,
+                &options,
+                want_lexibit,
+                &yomi_given,
+                epoch,
+                0,
+            ) {
                 Ok(a) => a,
                 Err(_) => {
                     had_error = true;

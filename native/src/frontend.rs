@@ -516,11 +516,19 @@ fn normalize_ranges(s: &str) -> String {
     out
 }
 
-/// User-defined pronunciation dictionary (longest-match replacement before chibi-yomi).
-/// Supports Japanese proper nouns, short abbreviations (e.g. PTT, BLE), and English words.
+/// User-defined pronunciation dictionary.
+///
+/// For LexiBit-Yomi (and non-katakana entries), applies longest-match text replacement before G2P
+/// (stripping any accent mark `'` so LexiBit does not receive stray apostrophes).
+/// For chibi-yomi, entries accepted by `chibi_yomi::words::check` (katakana with optional accent `'`,
+/// e.g. `深津\tフカ'ツ`, `桜\t'サクラ`) are passed natively via `chibi_yomi::words::Words` so both
+/// reading and pitch accent are overridden inside the model.
 #[derive(Default)]
 pub struct CustomDict {
-    entries: Vec<(String, String, bool)>, // (key, reading, ascii_only)
+    entries: Vec<(String, String, bool)>,      // (key, plain_reading, ascii_only) for LexiBit / general
+    yomi_pre: Vec<(String, String, bool)>,     // fallback text replacement for entries chibi-yomi::words rejects
+    yomi_words: chibi_yomi::words::Words,      // native chibi-yomi overrides (katakana + optional accent ')
+    count: usize,
 }
 
 impl CustomDict {
@@ -541,24 +549,42 @@ impl CustomDict {
                 }
             }
         }
-        let mut entries: Vec<(String, String, bool)> = map
-            .into_iter()
-            .map(|(k, v)| {
-                let ascii_only = k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
-                (k, v, ascii_only)
-            })
-            .collect();
+        let count = map.len();
+        let mut yomi_words = chibi_yomi::words::Words::default();
+        let mut entries: Vec<(String, String, bool)> = Vec::with_capacity(count);
+        let mut yomi_pre: Vec<(String, String, bool)> = Vec::new();
+        for (k, v) in map {
+            let ascii_only = k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+            let plain = if chibi_yomi::words::check(&k, &v).is_ok() {
+                let _ = yomi_words.add(&k, &v);
+                v.replace('\'', "")
+            } else {
+                yomi_pre.push((k.clone(), v.clone(), ascii_only));
+                v
+            };
+            entries.push((k, plain, ascii_only));
+        }
         // Longest key first so phrases/compounds win over substrings.
         entries.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
-        Self { entries }
+        yomi_pre.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
+        Self {
+            entries,
+            yomi_pre,
+            yomi_words,
+            count,
+        }
     }
 
     pub fn len(&self) -> usize {
-        self.entries.len()
+        self.count
     }
 
-    pub fn apply(&self, text: &str) -> String {
-        if self.entries.is_empty() || text.is_empty() {
+    pub fn yomi_words(&self) -> &chibi_yomi::words::Words {
+        &self.yomi_words
+    }
+
+    fn apply_entries(entries: &[(String, String, bool)], text: &str) -> String {
+        if entries.is_empty() || text.is_empty() {
             return text.to_string();
         }
         let mut out = String::with_capacity(text.len());
@@ -566,7 +592,7 @@ impl CustomDict {
         let mut i = 0;
         while i < text.len() {
             let mut matched = false;
-            for (key, reading, ascii_only) in &self.entries {
+            for (key, reading, ascii_only) in entries {
                 if text[i..].starts_with(key.as_str()) {
                     if *ascii_only {
                         let prev_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
@@ -589,6 +615,15 @@ impl CustomDict {
             }
         }
         out
+    }
+
+    pub fn apply(&self, text: &str) -> String {
+        Self::apply_entries(&self.entries, text)
+    }
+
+    /// Pre-G2P replacement for chibi-yomi: only applies entries not handled natively by `yomi_words`.
+    pub fn apply_for_yomi(&self, text: &str) -> String {
+        Self::apply_entries(&self.yomi_pre, text)
     }
 }
 
@@ -722,6 +757,32 @@ mod tests {
         );
         // ASCII word boundary: "Muse" inside "Museum" must not be replaced
         assert_eq!(dict.apply("MuseとMuseum"), "ミューズとMuseum");
+    }
+
+    #[test]
+    fn custom_dict_routes_katakana_accent_entries_to_chibi_yomi_words() {
+        let dict = CustomDict::from_tsv(
+            "深津\tフカ'ツ\n\
+             桜\t'サクラ\n\
+             小早川\tコバヤカワ\n\
+             AI\tえーあい\n",
+        );
+        assert_eq!(dict.len(), 4);
+        // LexiBit / general path strips accent apostrophes and replaces all entries.
+        assert_eq!(
+            dict.apply("深津さんと桜とAI"),
+            "フカツさんとサクラとえーあい"
+        );
+        // chibi-yomi path only pre-replaces non-katakana entries; katakana(+accent) go to Words.
+        assert_eq!(dict.apply_for_yomi("深津さんと桜とAI"), "深津さんと桜とえーあい");
+        let base = chibi_yomi::words::Words::default();
+        let (text, spans) = base.find("深津さんと桜", dict.yomi_words());
+        assert_eq!(text, "深津さんと桜");
+        assert_eq!(spans.len(), 2);
+        assert_eq!(spans[0].kana, "フカツ");
+        assert_eq!(spans[0].accent, Some(2));
+        assert_eq!(spans[1].kana, "サクラ");
+        assert_eq!(spans[1].accent, Some(0));
     }
 
     #[test]
