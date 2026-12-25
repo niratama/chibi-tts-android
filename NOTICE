@@ -7,6 +7,11 @@ This project includes modified code from:
   Modifications: Added ARM64 NEON (vfmaq_f32 and 4x4 transpose) kernels
   and optional multi-threaded linear_rows worker pool in
   third_party/chibi-runtime/crates/core/src/linear.rs.
+- sizumita/lexibit-yomi (Apache License 2.0)
+  https://github.com/sizumita/lexibit-yomi
+  Modifications: Added ARM64 NEON (vfmaq_f32 4x16 panel GEMM, silu4,
+  norm_row, dot_f32) kernel in third_party/lexibit-runtime/src/network/simd_neon.rs.
+  (native/src/lexibit.rs is a Rust port of bridge.mjs)
 
 Model weights and dictionaries (fetched via fetch-models.sh):
 - simulacra-inc/chibi-tts (Apache License 2.0)
@@ -15,20 +20,12 @@ Model weights and dictionaries (fetched via fetch-models.sh):
   https://huggingface.co/simulacra-inc/chibi-yomi
 - sizumita/lexibit-yomi
   https://huggingface.co/sizumita/lexibit-yomi
-  - Runtime (lexibit.wasm, bridge.mjs): Apache License 2.0
-    (native/src/lexibit.rs is a Rust port of bridge.mjs)
   - Model weights and dictionary (lexibit-yomi-fast.lbq, dictionary.lyx):
     Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0)
     See models/lexibit/NOTICE.txt (bundled in APK assets/models/lexibit/NOTICE.txt)
     for Open JTalk / NAIST-jdic, SudachiDict, CMUdict, FrequencyWords,
     BabelStone IDS, JSUT-label, KWDLC, KWAC, ROHAN4600, and Wikimedia
     Japanese Wikipedia attributions.
-
-Build-time dependencies linked into libchibitts.so:
-- WABT wasm2c runtime (Apache License 2.0)
-  https://github.com/WebAssembly/wabt
-- SIMDe (MIT License)
-  https://github.com/simd-everywhere/simde
 
 Optional online voice catalog (downloaded on user request at runtime):
 - limura/NovelSpeaker-VoiceCatalog (chibi-tts model weights: Apache License 2.0)

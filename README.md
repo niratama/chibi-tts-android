@@ -5,11 +5,11 @@ Android の標準 `TextToSpeechService` として動作する、完全オフラ�
 
 ## 特徴
 * **完全オフライン・APK 約 19 MB**: `chibi-tts`（int8, 5.1 MB）＋ `chibi-yomi`（int8, 11.2 MB）＋ `words.tsv`（194 KB）＋ `LexiBit-Yomi`（辞書 1.3 MB + 量子化モデル 542 KB）＋ `libchibitts.so` を同梱
-* **2 系統の読みエンジンを切替可能**: 既定は [sizumita/lexibit-yomi](https://huggingface.co/sizumita/lexibit-yomi) を `wasm2c` + SIMDe で ARM64 NEON ネイティブ化した超高速・高精度エンジン（Atom 実測で `chibi-yomi` 比 **約 20 倍高速**、時刻・分数・助数詞にも対応）。設定画面から従来の `chibi-yomi` にも即時切替可能
+* **2 系統の読みエンジンを切替可能**: 既定は [sizumita/lexibit-yomi](https://github.com/sizumita/lexibit-yomi)（`lexibit-runtime` Rust ソース）に ARM64 NEON カーネル（4×16 パネル GEMM・`silu4`・LayerNorm）を追加してネイティブ組み込みした超高速・高精度エンジン（Atom 実測で `chibi-yomi` 比 **約 32.6 倍高速**、時刻・分数・助数詞にも対応）。設定画面から従来の `chibi-yomi` にも即時切替可能
 * **高速（初代 Unihertz Atom / Cortex-A53 実測）**: ARM64 NEON（`vfmaq_f32` + 4×4 転置）適用・1 スレッドで **RTF 0.39〜0.56（全体平均 0.486 / 2.1× リアルタイム）**、モデルロード約 0.16 秒
 * **文分割＋長文読点ストリーミング再生**: 句点 `。` 等に加え、28 文字超の長文は読点 `、` でも先出し分割して `SynthesisCallback.audioAvailable()` へ順次流すため、長文でも発声開始が約 0.8 秒と高速（既定は 4 スレッド＋長文読点分割、設定画面から 1T / 4T / 4T+読点分割を切替可）
 * **2 話者・24 kHz**: `ja-jp-chibi-mio` / `ja-jp-chibi-yamato`、Android 標準の速度・ピッチ調整・途中停止（`onStop`）に対応
-* **ライセンス**: コード・`chibi-tts` / `chibi-yomi`・`LexiBit-Yomi` ランタイムは **Apache License 2.0**、`LexiBit-Yomi` 辞書・モデルは **CC BY-SA 4.0**、ビルド時 SIMDe は **MIT**（詳細は `LICENSE` / `NOTICE`）
+* **ライセンス**: コード・`chibi-tts` / `chibi-yomi`・`LexiBit-Yomi` ランタイムは **Apache License 2.0**、`LexiBit-Yomi` 辞書・モデルは **CC BY-SA 4.0**（詳細は `LICENSE` / `NOTICE`）
 
 ## 対応デバイス
 * **想定動作環境**: Android 9（API 28）以降・64-bit ARM（`arm64-v8a`）端末
@@ -25,8 +25,6 @@ Android の標準 `TextToSpeechService` として動作する、完全オフラ�
 * Android NDK r27（`~/tools/android-ndk-r27`）
 * Android SDK platform 34 / build-tools 34.0.0（`~/tools/android-sdk`）
 * JDK 17（`javac`, `keytool`）
-* WABT `wasm2c`（[WebAssembly/wabt](https://github.com/WebAssembly/wabt)、`~/tools/wabt`、`WABT_HOME` で変更可）
-* SIMDe ヘッダ（[simd-everywhere/simde](https://github.com/simd-everywhere/simde)、`~/tools/simde`、`SIMDE_HOME` で変更可）
 
 ```sh
 ./fetch-models.sh
@@ -129,9 +127,9 @@ Unihertz 端末の **アプリブロッカー** が有効なままだと、バ�
 | `[3]` 2 文一括（中） | 29.8 ms | 91.6 ms | 121.4 ms | 4.12 s | **0.029** | 17.6× |
 | **合計（14.46 s）** | **128.7 ms** | **353.8 ms** | **482.5 ms** | **14.46 s** | **0.033 (30.0×)** | **14.6×** |
 
-### 5. 読みエンジン比較（`chibi-yomi` vs `LexiBit-Yomi`: `wasmi` / `wasm2c`）
+### 5. 読みエンジン比較（`chibi-yomi` vs `LexiBit-Yomi`: `wasmi` / `wasm2c` / ネイティブ Rust スカラー・NEON）
 
-`sizumita/lexibit-yomi`（`dictionary.lyx` + `lexibit-yomi-fast.lbq`）を Wasm インタプリタ（`wasmi`）および `wasm2c` + SIMDe（ARM64 NEON ネイティブ C コンパイル）で実行し、同一 4 文（`[0]`〜`[3]`）および追加 2 文（`[4]` 「2:55〜10:03、総睡眠時間6時間43分」、`[5]` 「ケーキの1/4を食べた。」）で `chibi-yomi`（int8・ARM64 NEON）と比較した実測結果です（いずれも 1 スレッド）。
+`sizumita/lexibit-yomi`（`dictionary.lyx` + `lexibit-yomi-fast.lbq`）について、従来の Wasm 経由（`wasmi` / `wasm2c` + SIMDe）と、公開 Rust ソース（`lexibit-runtime`）のネイティブビルド（スカラー vs 自作 ARM64 NEON カーネル `simd_neon.rs`）を同一 4 文（`[0]`〜`[3]`）および追加 2 文（`[4]` 「2:55〜10:03、総睡眠時間6時間43分」、`[5]` 「ケーキの1/4を食べた。」）で比較した実測結果です（いずれも 1 スレッド）。
 
 #### 初代 Unihertz Atom（Cortex-A53）
 
@@ -139,7 +137,9 @@ Unihertz 端末の **アプリブロッカー** が有効なままだと、バ�
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | `chibi-yomi` (int8 NEON) | 140.0 ms | 187.0 ms | 257.0 ms | 470.0 ms | 402.0 ms | 1,316.0 ms | 1.0× | — | — | — |
 | `LexiBit-Yomi` (`wasmi`) | 8,522.0 ms | 96.3 ms | 147.3 ms | 245.9 ms | 231.9 ms | 721.4 ms | 1.8× | 150.7 ms | 139.1 ms | 168.5 ms |
-| **`LexiBit-Yomi` (`wasm2c` NEON)** | **866.6 ms** | **9.34 ms** | **14.18 ms** | **21.99 ms** | **21.27 ms** | **66.78 ms** | **19.7×** | **14.93 ms** | **12.93 ms** | **15.77 ms** |
+| `LexiBit-Yomi` (Rust スカラー) | 867.9 ms | 24.23 ms | 42.73 ms | 73.41 ms | 67.87 ms | 208.24 ms | 6.3× | 48.58 ms | 26.29 ms | 47.19 ms |
+| `LexiBit-Yomi` (`wasm2c` NEON) | 866.6 ms | 9.34 ms | 14.18 ms | 21.99 ms | 21.27 ms | 66.78 ms | 19.7× | 14.93 ms | 12.93 ms | 15.77 ms |
+| **`LexiBit-Yomi` (Rust NEON)** | **1,009.0 ms** | **5.90 ms** | **8.43 ms** | **13.73 ms** | **12.36 ms** | **40.41 ms** | **32.6×** | **9.45 ms** | **5.72 ms** | **9.26 ms** |
 
 #### Pixel 9 Pro Fold（Tensor G4）
 
@@ -147,9 +147,10 @@ Unihertz 端末の **アプリブロッカー** が有効なままだと、バ�
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | `chibi-yomi` (int8 NEON) | 98.7 ms | 33.1 ms | 28.0 ms | 37.8 ms | 29.8 ms | 128.7 ms | 1.0× | — | — | — |
 | `LexiBit-Yomi` (`wasmi`) | 1,134.6 ms | 10.0 ms | 14.6 ms | 25.3 ms | 23.2 ms | 73.1 ms | 1.8× | 15.6 ms | 14.9 ms | 17.3 ms |
-| **`LexiBit-Yomi` (`wasm2c` NEON)** | **230.1 ms** | **1.05 ms** | **1.54 ms** | **2.04 ms** | **1.79 ms** | **6.42 ms** | **20.0×** | **1.16 ms** | **1.50 ms** | **1.51 ms** |
+| `LexiBit-Yomi` (`wasm2c` NEON) | 230.1 ms | 1.05 ms | 1.54 ms | 2.04 ms | 1.79 ms | 6.42 ms | 20.0× | 1.16 ms | 1.50 ms | 1.51 ms |
+| **`LexiBit-Yomi` (Rust NEON)** | **245.8 ms** | **0.31 ms** | **0.51 ms** | **0.89 ms** | **0.81 ms** | **2.53 ms** | **50.9×** | **0.57 ms** | **0.30 ms** | **0.56 ms** |
 
-`wasm2c` + SIMDe により、Atom・Pixel のどちらでも `wasmi` 比 **約 11 倍**、`chibi-yomi` 比 **約 20 倍** の読み変換速度を達成しています（`wasm2c` 時の Wasm 線形メモリ使用量は約 25.8 MB）。初回ロードは `ChibiTtsService.onCreate()` 時に 1 度だけ実行されるため、実際の発話時は 1 文あたり Atom で約 15 ms、Pixel で約 1.5 ms のオーバーヘッドに収まります。
+ネイティブ Rust 化＋`aarch64` NEON カーネル（`third_party/lexibit-runtime/src/network/simd_neon.rs`）により、スカラー Rust 比で **5.2 倍**（Atom 実測）、従来の `wasm2c` + SIMDe 比でも Atom で **1.65 倍**・Pixel 9 Pro Fold で **2.54 倍** の高速化を達成しました（1 文あたり Atom 約 9.3 ms、Pixel 約 0.56 ms、`ChibiTtsService` 実測ロード時間は Atom 794 ms / Pixel 138 ms）。Wasm 境界チェック・JSON 変換・WABT/SIMDe のビルド依存も不要になり、読み・アクセント出力はスカラー版と完全一致します。
 
 ## 関連リポジトリ・クレジット
 
@@ -160,9 +161,7 @@ Unihertz 端末の **アプリブロッカー** が有効なままだと、バ�
 | [simulacra-inc/chibi-runtime](https://github.com/simulacra-inc/chibi-runtime) | TTS・読み上げ推論ランタイム本体（v0.6.0 相当追従＋ARM64 NEON 最適化・マルチスレッド対応を追加） | Apache-2.0 |
 | [simulacra-inc/chibi-tts](https://huggingface.co/simulacra-inc/chibi-tts) | 内蔵音声合成モデル（`chibi-tts-int8.gguf`、`yamato` / `mio`） | Apache-2.0 |
 | [simulacra-inc/chibi-yomi](https://huggingface.co/simulacra-inc/chibi-yomi) | 従来読みエンジン用モデル・辞書（`chibi-yomi-int8.gguf`, `words.tsv`） | Apache-2.0 |
-| [sizumita/lexibit-yomi](https://huggingface.co/sizumita/lexibit-yomi) | 既定読みエンジン（`lexibit.wasm`, `bridge.mjs` を Rust 移植、`dictionary.lyx`, `lexibit-yomi-fast.lbq`） | ランタイム: Apache-2.0 / 辞書・モデル: CC BY-SA 4.0 |
-| [WebAssembly/wabt](https://github.com/WebAssembly/wabt) (`wasm2c`) | `lexibit.wasm` のネイティブ C コード変換・ランタイム | Apache-2.0 |
-| [simd-everywhere/simde](https://github.com/simd-everywhere/simde) | Wasm SIMD128 → ARM64 NEON ヘッダ変換 | MIT |
+| [sizumita/lexibit-yomi](https://github.com/sizumita/lexibit-yomi) | 既定読みエンジン（`lexibit-runtime` に ARM64 NEON カーネル追加、`bridge.mjs` を Rust 移植、`dictionary.lyx`, `lexibit-yomi-fast.lbq`） | ランタイム: Apache-2.0 / 辞書・モデル: CC BY-SA 4.0 |
 | [limura/NovelSpeaker-VoiceCatalog](https://github.com/limura/NovelSpeaker-VoiceCatalog) | アプリ内「音声カタログからダウンロード」の取得元（59 声の `chibi-tts` int4 GGUF・試聴 WAV） | Apache-2.0（モデル重み） |
 | [chibi-tts / chibi-yomi 解説記事](https://nyosegawa.com/posts/chibi-tts-and-chibi-yomi/) | アーキテクチャ・量子化・設計の参考資料 | — |
 

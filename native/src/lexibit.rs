@@ -1,4 +1,4 @@
-//! Bridge between LexiBit-Yomi (`wasm2c` native ARM64) JSON output and
+//! Bridge between native Rust `lexibit-runtime` (`Engine::read`) output and
 //! `chibi_yomi::layer1::layer1` (`ja-l1-1`), ported from
 //! `sizumita/lexibit-yomi` `bridge.mjs` (Apache-2.0).
 
@@ -113,7 +113,12 @@ fn contains_any(haystack: &str, needles: &[&str]) -> bool {
 
 fn sanitize_kana(mora: &str) -> String {
     mora.chars()
-        .filter(|&c| ('\u{30a1}'..='\u{30fa}').contains(&c) || c == 'ー')
+        .filter_map(|c| match c {
+            'ヵ' => Some('カ'),
+            'ヶ' => Some('ガ'),
+            c if ('\u{30a1}'..='\u{30fa}').contains(&c) || c == 'ー' => Some(c),
+            _ => None,
+        })
         .collect()
 }
 
@@ -205,8 +210,217 @@ fn infer_long_flags(tokens: &[TokenView<'_>], phrases: &[PhraseView]) -> Vec<boo
     flags
 }
 
+fn views_to_layer1(
+    out_text: &str,
+    tokens: &[TokenView<'_>],
+    phrases: &[PhraseView],
+    sentence: &str,
+) -> Result<Option<Layer1>, String> {
+    if phrases.is_empty() {
+        return Ok(None);
+    }
+
+    let chars: Vec<char> = out_text.chars().collect();
+    let mut pause_positions: HashSet<usize> = HashSet::new();
+    for tok in tokens {
+        if tok.kind == "pause" {
+            if is_space_only(tok.surface) {
+                continue;
+            }
+            if tok.surface == "."
+                && tok.start > 0
+                && tok.end < chars.len()
+                && chars[tok.start - 1].is_ascii_alphanumeric()
+                && chars[tok.end].is_ascii_alphanumeric()
+            {
+                continue;
+            }
+            for pos in tok.start..tok.end {
+                pause_positions.insert(pos);
+            }
+        }
+    }
+
+    let long_flags = infer_long_flags(tokens, phrases);
+    let raw_phrase_total: usize = phrases
+        .iter()
+        .map(|p| {
+            p.moras
+                .iter()
+                .map(|m| sanitize_kana(m))
+                .filter(|m| !m.is_empty())
+                .count()
+        })
+        .sum();
+    let has_long_flags = long_flags.len() == raw_phrase_total;
+    let mut long_cursor = 0usize;
+
+    struct CleanedPhrase {
+        raw_idx: usize,
+        moras: Vec<String>,
+        longs: Vec<bool>,
+        accent: usize,
+        has_pause_before: bool,
+    }
+
+    let mut cleaned: Vec<CleanedPhrase> = Vec::with_capacity(phrases.len());
+    for (idx, p) in phrases.iter().enumerate() {
+        let mut clean_moras: Vec<String> = p
+            .moras
+            .iter()
+            .map(|m| sanitize_kana(m))
+            .filter(|m| !m.is_empty())
+            .collect();
+        if clean_moras.is_empty() {
+            continue;
+        }
+        let mut clean_longs: Vec<bool> = (0..clean_moras.len())
+            .map(|_| {
+                if has_long_flags {
+                    let f = long_flags[long_cursor];
+                    long_cursor += 1;
+                    f
+                } else {
+                    false
+                }
+            })
+            .collect();
+
+        let has_pause_before = if let Some(prev_clean) = cleaned.last() {
+            let prev_raw = &phrases[prev_clean.raw_idx];
+            (prev_raw.end..p.start).any(|pos| {
+                pause_positions.contains(&pos)
+                    || chars.get(pos).copied().is_some_and(is_pause_char)
+            })
+        } else {
+            false
+        };
+
+        let mut accent = p.accent.min(clean_moras.len());
+
+        // layer1 parses each phrase independently and rejects 'ー' with no preceding vowel/ン.
+        while clean_moras.first().is_some_and(|m| m == "ー") {
+            let m = clean_moras.remove(0);
+            let l = clean_longs.remove(0);
+            accent = accent.saturating_sub(1);
+            if !has_pause_before {
+                if let Some(prev) = cleaned.last_mut() {
+                    if prev.moras.iter().any(|x| x != "ッ" && x != "ー") {
+                        prev.moras.push(m);
+                        prev.longs.push(l);
+                    }
+                }
+            }
+        }
+
+        let mut seen_anchor = false;
+        let mut filtered_moras = Vec::with_capacity(clean_moras.len());
+        let mut filtered_longs = Vec::with_capacity(clean_longs.len());
+        for (m, l) in clean_moras.into_iter().zip(clean_longs) {
+            if m == "ー" && !seen_anchor {
+                if accent > filtered_moras.len() {
+                    accent = accent.saturating_sub(1);
+                }
+                continue;
+            }
+            if m != "ッ" && m != "ー" {
+                seen_anchor = true;
+            }
+            filtered_moras.push(m);
+            filtered_longs.push(l);
+        }
+        if filtered_moras.is_empty() {
+            continue;
+        }
+        accent = accent.min(filtered_moras.len());
+        cleaned.push(CleanedPhrase {
+            raw_idx: idx,
+            moras: filtered_moras,
+            longs: filtered_longs,
+            accent,
+            has_pause_before,
+        });
+    }
+
+    if cleaned.is_empty() {
+        return Ok(None);
+    }
+
+    let mut parts: Vec<String> = Vec::with_capacity(cleaned.len() * 2);
+    let mut final_longs: Vec<bool> = Vec::new();
+    for (i, cur) in cleaned.iter().enumerate() {
+        if !parts.is_empty() {
+            parts.push(if cur.has_pause_before { "_" } else { "/" }.to_string());
+        }
+        let next_is_boundary =
+            i + 1 == cleaned.len() || cleaned[i + 1].has_pause_before;
+        let accent = cur.accent;
+        if accent > 0 && !(accent == cur.moras.len() && cur.moras.len() > 1 && next_is_boundary) {
+            let mut s = String::new();
+            for m in &cur.moras[..accent] {
+                s.push_str(m);
+            }
+            s.push('\'');
+            for m in &cur.moras[accent..] {
+                s.push_str(m);
+            }
+            parts.push(s);
+        } else {
+            parts.push(cur.moras.concat());
+        }
+        final_longs.extend_from_slice(&cur.longs);
+    }
+
+    let marked = parts.concat();
+    if marked.is_empty() {
+        return Ok(None);
+    }
+
+    let use_long: &[bool] = if has_long_flags { &final_longs } else { &[] };
+    let l1 = layer1(sentence, &marked, use_long)?;
+    Ok(Some(l1))
+}
+
+#[cfg(feature = "lexibit")]
+pub fn lexibit_output_to_layer1(
+    out: &lexibit_runtime::Output,
+    sentence: &str,
+) -> Result<Option<Layer1>, String> {
+    if out.phrases.is_empty() {
+        return Ok(None);
+    }
+    let phrases: Vec<PhraseView> = out
+        .phrases
+        .iter()
+        .map(|p| PhraseView {
+            moras: p.moras.clone(),
+            accent: p.accent,
+            start: p.start,
+            end: p.end,
+        })
+        .collect();
+    let tokens: Vec<TokenView<'_>> = out
+        .tokens
+        .iter()
+        .map(|t| TokenView {
+            surface: t.entry.surface.as_str(),
+            reading: t.entry.reading.as_str(),
+            kind: t.kind,
+            start: t.start,
+            end: t.end,
+        })
+        .collect();
+    let out_text = if out.text.is_empty() {
+        sentence
+    } else {
+        out.text.as_str()
+    };
+    views_to_layer1(out_text, &tokens, &phrases, sentence)
+}
+
 /// Parse LexiBit-Yomi JSON output and convert it to `chibi_yomi::layer1::Layer1`.
 /// Returns `Ok(None)` when there is no readable kana content.
+#[allow(dead_code)]
 pub fn lexibit_json_to_layer1(json_str: &str, sentence: &str) -> Result<Option<Layer1>, String> {
     let val: Value =
         serde_json::from_str(json_str).map_err(|e| format!("lexibit json parse: {e}"))?;
@@ -256,161 +470,44 @@ pub fn lexibit_json_to_layer1(json_str: &str, sentence: &str) -> Result<Option<L
     }
 
     let out_text = val.get("text").and_then(|v| v.as_str()).unwrap_or(sentence);
-    let chars: Vec<char> = out_text.chars().collect();
-    let mut pause_positions: HashSet<usize> = HashSet::new();
-    for tok in &tokens {
-        if tok.kind == "pause" {
-            if is_space_only(tok.surface) {
-                continue;
-            }
-            if tok.surface == "."
-                && tok.start > 0
-                && tok.end < chars.len()
-                && chars[tok.start - 1].is_ascii_alphanumeric()
-                && chars[tok.end].is_ascii_alphanumeric()
-            {
-                continue;
-            }
-            for pos in tok.start..tok.end {
-                pause_positions.insert(pos);
-            }
-        }
-    }
-
-    let long_flags = infer_long_flags(&tokens, &phrases);
-
-    let mut parts: Vec<String> = Vec::new();
-    let mut total_mora_count = 0usize;
-    for (idx, p) in phrases.iter().enumerate() {
-        let clean_moras: Vec<String> = p
-            .moras
-            .iter()
-            .map(|m| sanitize_kana(m))
-            .filter(|m| !m.is_empty())
-            .collect();
-        if clean_moras.is_empty() {
-            continue;
-        }
-
-        if !parts.is_empty() {
-            let prev = &phrases[idx - 1];
-            let has_pause = (prev.end..p.start).any(|pos| {
-                pause_positions.contains(&pos)
-                    || chars.get(pos).copied().is_some_and(is_pause_char)
-            });
-            parts.push(if has_pause { "_" } else { "/" }.to_string());
-        }
-
-        let accent = p.accent.min(clean_moras.len());
-        let next_is_boundary = idx + 1 == phrases.len()
-            || (p.end..phrases[idx + 1].start).any(|pos| {
-                pause_positions.contains(&pos)
-                    || chars.get(pos).copied().is_some_and(is_pause_char)
-            });
-        if accent > 0 && !(accent == clean_moras.len() && clean_moras.len() > 1 && next_is_boundary)
-        {
-            let mut s = String::new();
-            for m in &clean_moras[..accent] {
-                s.push_str(m);
-            }
-            s.push('\'');
-            for m in &clean_moras[accent..] {
-                s.push_str(m);
-            }
-            parts.push(s);
-        } else {
-            parts.push(clean_moras.concat());
-        }
-        total_mora_count += clean_moras.len();
-    }
-
-    let marked = parts.concat();
-    if marked.is_empty() {
-        return Ok(None);
-    }
-
-    let use_long: &[bool] = if long_flags.len() == total_mora_count {
-        &long_flags
-    } else {
-        &[]
-    };
-    let l1 = layer1(sentence, &marked, use_long)?;
-    Ok(Some(l1))
+    views_to_layer1(out_text, &tokens, &phrases, sentence)
 }
 
 #[cfg(feature = "lexibit")]
-mod native_ffi {
-    use std::sync::Mutex;
+mod native_engine {
+    use std::sync::OnceLock;
 
     use chibi_yomi::layer1::Layer1;
+    use lexibit_runtime::Engine;
 
-    use super::lexibit_json_to_layer1;
+    use super::lexibit_output_to_layer1;
 
-    unsafe extern "C" {
-        fn lexibit_native_init(
-            lex: *const u8,
-            lex_len: u32,
-            model: *const u8,
-            model_len: u32,
-        ) -> i32;
-        fn lexibit_native_read(
-            utf8: *const u8,
-            len: u32,
-            out_ptr: *mut *const u8,
-            out_len: *mut u32,
-        ) -> i32;
-    }
-
-    static STATE: Mutex<bool> = Mutex::new(false);
+    static ENGINE: OnceLock<Engine> = OnceLock::new();
 
     pub fn init(lex: &[u8], model: &[u8]) -> Result<(), String> {
-        let mut guard = STATE.lock().map_err(|_| "lexibit mutex poisoned".to_string())?;
-        if *guard {
+        if ENGINE.get().is_some() {
             return Ok(());
         }
-        let lex_len = u32::try_from(lex.len()).map_err(|_| "lex too large".to_string())?;
-        let model_len = u32::try_from(model.len()).map_err(|_| "model too large".to_string())?;
-        let rc = unsafe { lexibit_native_init(lex.as_ptr(), lex_len, model.as_ptr(), model_len) };
-        if rc != 0 {
-            return Err(format!("lexibit_native_init failed: rc={rc}"));
-        }
-        *guard = true;
+        let engine = Engine::load(lex, model)?;
+        let _ = ENGINE.set(engine);
         Ok(())
     }
 
     pub fn is_initialized() -> bool {
-        STATE.lock().map(|g| *g).unwrap_or(false)
+        ENGINE.get().is_some()
     }
 
     pub fn read_to_layer1(sentence: &str) -> Result<Option<Layer1>, String> {
-        let json_owned = {
-            let guard = STATE.lock().map_err(|_| "lexibit mutex poisoned".to_string())?;
-            if !*guard {
-                return Err("lexibit not initialized".into());
-            }
-            let bytes = sentence.as_bytes();
-            let len = u32::try_from(bytes.len()).map_err(|_| "input too large".to_string())?;
-            let mut out_ptr: *const u8 = std::ptr::null();
-            let mut out_len: u32 = 0;
-            let rc =
-                unsafe { lexibit_native_read(bytes.as_ptr(), len, &mut out_ptr, &mut out_len) };
-            if rc != 0 {
-                return Err(format!("lexibit_native_read failed: rc={rc}"));
-            }
-            if out_ptr.is_null() || out_len == 0 {
-                return Ok(None);
-            }
-            let slice = unsafe { std::slice::from_raw_parts(out_ptr, out_len as usize) };
-            std::str::from_utf8(slice)
-                .map_err(|e| format!("lexibit utf8: {e}"))?
-                .to_string()
-        };
-        lexibit_json_to_layer1(&json_owned, sentence)
+        let engine = ENGINE
+            .get()
+            .ok_or_else(|| "lexibit not initialized".to_string())?;
+        let out = engine.read(sentence)?;
+        lexibit_output_to_layer1(&out, sentence)
     }
 }
 
 #[cfg(not(feature = "lexibit"))]
-mod native_ffi {
+mod native_engine {
     use chibi_yomi::layer1::Layer1;
 
     pub fn init(_lex: &[u8], _model: &[u8]) -> Result<(), String> {
@@ -426,7 +523,7 @@ mod native_ffi {
     }
 }
 
-pub use native_ffi::{init, is_initialized, read_to_layer1};
+pub use native_engine::{init, is_initialized, read_to_layer1};
 
 #[cfg(test)]
 mod tests {

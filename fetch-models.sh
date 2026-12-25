@@ -44,11 +44,7 @@ dl words.tsv \
   https://huggingface.co/simulacra-inc/chibi-yomi/resolve/d76d99c3c193db5bdd3086cb1723e80fb70749fd/words.tsv \
   81fe65501b38d1428b8b23b721163d4cd80a2add9789f30fa1b66f799c0e5c3e
 
-# sizumita/lexibit-yomi (runtime: Apache-2.0, dictionary/model: CC BY-SA 4.0)
-dl lexibit/lexibit.wasm \
-  https://huggingface.co/sizumita/lexibit-yomi/resolve/main/lexibit.wasm \
-  e42f034e98403737a33cf81b973015a4c3139911fa61539b115595089e1f9d00
-
+# sizumita/lexibit-yomi (dictionary/model: CC BY-SA 4.0)
 dl lexibit/dictionary.lyx \
   https://huggingface.co/sizumita/lexibit-yomi/resolve/main/dictionary.lyx \
   968e86e304f2edef87adc0f652966123e8b8c186a2e820d03a4a62e1d84c3227

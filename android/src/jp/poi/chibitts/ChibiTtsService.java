@@ -131,7 +131,7 @@ public class ChibiTtsService extends TextToSpeechService {
             }
             lexibitInitialized = true;
             long ms = (System.nanoTime() - t0) / 1_000_000L;
-            Log.i(TAG, "Initialized lexibit-yomi (wasm2c) in " + ms + " ms");
+            Log.i(TAG, "Initialized lexibit-yomi (native) in " + ms + " ms");
             return true;
         } catch (Throwable t) {
             Log.e(TAG, "LexiBit init error", t);
