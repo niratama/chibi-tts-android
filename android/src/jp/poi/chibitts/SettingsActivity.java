@@ -138,7 +138,13 @@ public class SettingsActivity extends Activity {
             ab.setTitle(getString(R.string.app_name));
         } else {
             String tag = getFragmentManager().getBackStackEntryAt(count - 1).getName();
-            ab.setTitle("models".equals(tag) ? "追加済みモデル" : "デバッグ");
+            if ("models".equals(tag)) {
+                ab.setTitle("追加済みモデル");
+            } else if ("remote_catalog".equals(tag)) {
+                ab.setTitle("音声カタログ (GitHub)");
+            } else {
+                ab.setTitle("デバッグ");
+            }
         }
     }
 
@@ -186,6 +192,14 @@ public class SettingsActivity extends Activity {
             .beginTransaction()
             .replace(android.R.id.content, new ModelsPrefsFragment())
             .addToBackStack("models")
+            .commit();
+    }
+
+    void openRemoteCatalogScreen() {
+        getFragmentManager()
+            .beginTransaction()
+            .replace(android.R.id.content, new RemoteCatalogFragment())
+            .addToBackStack("remote_catalog")
             .commit();
     }
 
@@ -571,6 +585,15 @@ public class SettingsActivity extends Activity {
             catModels.setTitle("音声モデル (.gguf)");
             root.addPreference(catModels);
 
+            Preference pRemoteCatalog = new Preference(act);
+            pRemoteCatalog.setTitle("音声カタログからダウンロード");
+            pRemoteCatalog.setSummary("NovelSpeaker-VoiceCatalog (GitHub) から試聴・追加");
+            pRemoteCatalog.setOnPreferenceClickListener(p -> {
+                act.openRemoteCatalogScreen();
+                return true;
+            });
+            catModels.addPreference(pRemoteCatalog);
+
             Preference pAddModel = new Preference(act);
             pAddModel.setTitle("音声モデルを追加 (.gguf)");
             pAddModel.setSummary("外部の chibi-tts GGUF を取り込みます");
@@ -806,6 +829,15 @@ public class SettingsActivity extends Activity {
             PreferenceCategory catAdd = new PreferenceCategory(act);
             catAdd.setTitle("追加");
             root.addPreference(catAdd);
+
+            Preference pRemote = new Preference(act);
+            pRemote.setTitle("音声カタログからダウンロード");
+            pRemote.setSummary("NovelSpeaker-VoiceCatalog (GitHub) から試聴・追加");
+            pRemote.setOnPreferenceClickListener(p -> {
+                act.openRemoteCatalogScreen();
+                return true;
+            });
+            catAdd.addPreference(pRemote);
 
             Preference pAdd = new Preference(act);
             pAdd.setTitle("音声モデルを追加 (.gguf)");

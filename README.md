@@ -58,8 +58,9 @@ Unihertz 端末の **アプリブロッカー** が有効なままだと、バ�
 ### `chibi-tts` アプリの設定画面から変えられるもの（即時反映）
 * **音声・試聴**: 既定の話者（内蔵＋追加 `.gguf` の全話者）、**読みエンジン**（`LexiBit-Yomi` 既定 / `chibi-yomi` 従来）、サンプル再生、**任意テキストを再生**（手入力／クリップボード貼付）
 * **外部音声モデル（`.gguf`）の追加・管理**:
-  * コミュニティ製の `chibi-tts` GGUF モデル（例：`chibi-tts-mimi-int8.gguf` 等）を SAF ファイルピッカーから複数取り込み可能（取り込み時に GGUF を検証）。
-  * 内蔵＋追加モデルの全話者を `TextToSpeechService.onGetVoices()` に統合表示し、発話時に該当モデルをオンデマンド（約 20 ms・リークなし）で自動ロードします。
+  * **音声カタログからダウンロード**: [limura/NovelSpeaker-VoiceCatalog](https://github.com/limura/NovelSpeaker-VoiceCatalog)（GitHub Releases の `voice-index.json`）から 59 声を検索・性別フィルタ・WAV 試聴し、選択した int4 GGUF モデルを SHA-256 検証＋GGUF 検証付きで直接ダウンロード・追加できます（カタログ取得・試聴・ダウンロード時のみ `INTERNET` 権限を使用。TTS 推論自体は完全オフライン）。
+  * **ファイルから取り込み**: コミュニティ製の `chibi-tts` GGUF モデル（`int8` / `int4` / `F16` / `F32` すべて実行時に自動判別）を SAF ファイルピッカーから複数取り込み可能（取り込み時に GGUF を検証）。
+  * 内蔵＋追加モデルの全話者を `TextToSpeechService.onGetVoices()` に統合表示し、発話時に該当モデルをオンデマンド（約 20 ms・リークなし）で自動ロードします。`catalog-<UUID>` 形式の単独話者モデルはファイル名を `Voice.getName()`（例: `ja-jp-chibi-男性_嫌味な男2`）と表示ラベルに使うため、呼び出し側アプリでも判別しやすくなっています。
 * **動作モード（デバッグ画面）**: `A: 1スレッド` / `B: 4スレッド` / `C: 4スレッド＋長文読点分割`（既定 C）＋長文 TTFA 計測
 * **抑揚の幅（`pitch_range`）**: `0.70` / `0.85` / `1.00`（既定）/ `1.15` / `1.30`
 * **文間ポーズ**: `80` / `120` / `167`（既定）/ `250` / `350` ms
@@ -162,11 +163,14 @@ Unihertz 端末の **アプリブロッカー** が有効なままだと、バ�
 | [sizumita/lexibit-yomi](https://huggingface.co/sizumita/lexibit-yomi) | 既定読みエンジン（`lexibit.wasm`, `bridge.mjs` を Rust 移植、`dictionary.lyx`, `lexibit-yomi-fast.lbq`） | ランタイム: Apache-2.0 / 辞書・モデル: CC BY-SA 4.0 |
 | [WebAssembly/wabt](https://github.com/WebAssembly/wabt) (`wasm2c`) | `lexibit.wasm` のネイティブ C コード変換・ランタイム | Apache-2.0 |
 | [simd-everywhere/simde](https://github.com/simd-everywhere/simde) | Wasm SIMD128 → ARM64 NEON ヘッダ変換 | MIT |
+| [limura/NovelSpeaker-VoiceCatalog](https://github.com/limura/NovelSpeaker-VoiceCatalog) | アプリ内「音声カタログからダウンロード」の取得元（59 声の `chibi-tts` int4 GGUF・試聴 WAV） | Apache-2.0（モデル重み） |
 | [chibi-tts / chibi-yomi 解説記事](https://nyosegawa.com/posts/chibi-tts-and-chibi-yomi/) | アーキテクチャ・量子化・設計の参考資料 | — |
 
 ### 動作確認済みの外部音声モデル（`.gguf` 取り込み）
 
-本アプリの「音声モデルを追加 (`.gguf`)」機能で動作確認したコミュニティ製 `chibi-tts` モデル（各モデルのライセンス・利用規約は配布元ページに従ってください）：
+本アプリの「音声モデルを追加 (`.gguf`)」または「音声カタログからダウンロード」機能で動作確認したコミュニティ製 `chibi-tts` モデル（各モデルのライセンス・利用規約は配布元ページに従ってください）：
+
+* [limura/NovelSpeaker-VoiceCatalog](https://github.com/limura/NovelSpeaker-VoiceCatalog)（59 声の単独話者 int4 GGUF。アプリ内の「音声カタログからダウンロード」から検索・試聴・直接追加に対応）
 
 * [imaminet/chibi-tts-mimi](https://github.com/imaminet/chibi-tts-mimi)（GitHub 内に Hugging Face へのリンクあり）
 * [BOOTH: chibi-tts 用モデル（oneesan / sasayaki 等）](https://booth.pm/ja/items/9443157)

@@ -29,3 +29,7 @@ Build-time dependencies linked into libchibitts.so:
   https://github.com/WebAssembly/wabt
 - SIMDe (MIT License)
   https://github.com/simd-everywhere/simde
+
+Optional online voice catalog (downloaded on user request at runtime):
+- limura/NovelSpeaker-VoiceCatalog (chibi-tts model weights: Apache License 2.0)
+  https://github.com/limura/NovelSpeaker-VoiceCatalog

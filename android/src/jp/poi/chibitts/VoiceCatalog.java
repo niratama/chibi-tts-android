@@ -142,6 +142,10 @@ public final class VoiceCatalog {
         return out;
     }
 
+    private static boolean isOpaqueVoiceId(String raw) {
+        return raw != null && raw.startsWith("catalog-") && raw.length() >= 36;
+    }
+
     public static List<VoiceEntry> build(Context ctx, String[] builtinVoices) {
         List<VoiceEntry> entries = new ArrayList<>();
         Set<String> usedNames = new HashSet<>();
@@ -169,19 +173,26 @@ public final class VoiceCatalog {
                 String raw = mi.voices[i];
                 if (!enabled.contains(raw)) continue;
 
-                String candidate = ChibiTtsService.VOICE_PREFIX + raw;
+                boolean useStemName = isOpaqueVoiceId(raw) && !stem.isEmpty();
+                String baseToken = useStemName
+                    ? (mi.voices.length == 1 ? stem : (stem + "-" + (i + 1)))
+                    : raw;
+                String candidate = ChibiTtsService.VOICE_PREFIX + baseToken;
                 String vname = usedNames.contains(candidate)
-                    ? (ChibiTtsService.VOICE_PREFIX + slug + "-" + raw)
+                    ? (useStemName ? (candidate + "-2") : (ChibiTtsService.VOICE_PREFIX + slug + "-" + raw))
                     : candidate;
-                int suffix = 2;
+                int suffix = useStemName ? 3 : 2;
                 while (usedNames.contains(vname)) {
-                    vname = ChibiTtsService.VOICE_PREFIX + slug + "-" + raw + "-" + suffix++;
+                    vname = useStemName
+                        ? (candidate + "-" + suffix++)
+                        : (ChibiTtsService.VOICE_PREFIX + slug + "-" + raw + "-" + suffix++);
                 }
                 usedNames.add(vname);
+                String displayLabel = useStemName ? baseToken : (raw + " (" + stem + ")");
                 entries.add(new VoiceEntry(
                     vname,
                     raw,
-                    raw + " (" + stem + ")",
+                    displayLabel,
                     mi.file.getAbsolutePath(),
                     i
                 ));
