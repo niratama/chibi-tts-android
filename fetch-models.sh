@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Fetch pinned chibi-tts / chibi-yomi int8 models + words.tsv (Apache-2.0)
-# and sizumita/lexibit-yomi runtime + dictionary/model (Apache-2.0 / CC BY-SA 4.0)
+# and sizumita/lexibit-yomi dictionary/model (CC BY-SA 4.0)
 # into models/ (gitignored) with SHA-256 verification.
 set -euo pipefail
 
@@ -46,15 +46,15 @@ dl words.tsv \
 
 # sizumita/lexibit-yomi (dictionary/model: CC BY-SA 4.0)
 dl lexibit/dictionary.lyx \
-  https://huggingface.co/sizumita/lexibit-yomi/resolve/main/dictionary.lyx \
+  https://huggingface.co/sizumita/lexibit-yomi/resolve/914dcb443df73823dca5252a6bb9c82f0a2f37f8/dictionary.lyx \
   968e86e304f2edef87adc0f652966123e8b8c186a2e820d03a4a62e1d84c3227
 
 dl lexibit/lexibit-yomi-fast.lbq \
-  https://huggingface.co/sizumita/lexibit-yomi/resolve/main/lexibit-yomi-fast.lbq \
-  f573bc8ac87589be1e7324349c72a5eb4956d47ec85dff288a0f923152106e51
+  https://huggingface.co/sizumita/lexibit-yomi/resolve/914dcb443df73823dca5252a6bb9c82f0a2f37f8/lexibit-runtime/lexibit-yomi-fast.lbq \
+  6f755dcf7c20ee4a674632017768622367197e97b6ed7b059c2098da49531fd7
 
 dl lexibit/NOTICE.txt \
-  https://huggingface.co/sizumita/lexibit-yomi/resolve/main/NOTICE.txt \
-  83086952c32ade2d19dbe572d69cd75aa9b150605a8727571f7bfa1df71251ea
+  https://huggingface.co/sizumita/lexibit-yomi/resolve/914dcb443df73823dca5252a6bb9c82f0a2f37f8/NOTICE.txt \
+  cffa0f6c87a338cf903853da8af78060aeaaedf610904e4e3d1a44695a29f2b5
 
 echo "models ready: $(du -sh "$DST" | cut -f1) in $DST"

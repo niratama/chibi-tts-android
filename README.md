@@ -4,7 +4,7 @@ Android の標準 `TextToSpeechService` として動作する、完全オフラ�
 [simulacra-inc/chibi-runtime](https://github.com/simulacra-inc/chibi-runtime)（`chibi-tts` + `chibi-yomi`）を ARM64 NEON 最適化つきで Android ネイティブ（`libchibitts.so`）化し、Android の「テキスト読み上げの出力」から他のアプリ（`atom-muse-gadget` 等）でもコード変更なしでそのまま使えるようにしています。
 
 ## 特徴
-* **完全オフライン・APK 約 19 MB**: `chibi-tts`（int8, 5.1 MB）＋ `chibi-yomi`（int8, 11.2 MB）＋ `words.tsv`（194 KB）＋ `LexiBit-Yomi`（辞書 1.3 MB + 量子化モデル 542 KB）＋ `libchibitts.so` を同梱
+* **完全オフライン・APK 約 19 MB**: `chibi-tts`（int8, 5.1 MB）＋ `chibi-yomi`（int8, 11.2 MB）＋ `words.tsv`（194 KB）＋ `LexiBit-Yomi`（辞書 1.3 MB + 量子化モデル 589 KB）＋ `libchibitts.so` を同梱
 * **2 系統の読みエンジンを切替可能**: 既定は [sizumita/lexibit-yomi](https://github.com/sizumita/lexibit-yomi)（`lexibit-runtime` Rust ソース）に ARM64 NEON カーネル（4×16 パネル GEMM・`silu4`・LayerNorm）を追加してネイティブ組み込みした超高速・高精度エンジン（Atom 実測で `chibi-yomi` 比 **約 32.6 倍高速**、時刻・分数・助数詞にも対応）。設定画面から従来の `chibi-yomi` にも即時切替可能
 * **高速（初代 Unihertz Atom / Cortex-A53 実測）**: ARM64 NEON（`vfmaq_f32` + 4×4 転置）適用・1 スレッドで **RTF 0.39〜0.56（全体平均 0.486 / 2.1× リアルタイム）**、モデルロード約 0.16 秒
 * **文分割＋長文読点ストリーミング再生**: 句点 `。` 等に加え、28 文字超の長文は読点 `、` でも先出し分割して `SynthesisCallback.audioAvailable()` へ順次流すため、長文でも発声開始が約 0.8 秒と高速（既定は 4 スレッド＋長文読点分割、設定画面から 1T / 4T / 4T+読点分割を切替可）
